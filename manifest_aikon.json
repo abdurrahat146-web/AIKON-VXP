@@ -1,0 +1,10 @@
+{
+    "name": "AIKON",
+    "vendor": "AIKON-VXP",
+    "app_name_multilang": ["AIKON", "AIKON", "AIKON"],
+    "description": "Claude chat client",
+    "version": 1,
+    "required_ram": 512,
+    "imsi": "",
+    "run_in_background": 0
+}
