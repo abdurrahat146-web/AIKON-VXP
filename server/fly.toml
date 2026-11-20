@@ -23,3 +23,9 @@ primary_region = "sin"   # pick the region closest to Bangladesh, e.g. sin (Sing
   [[services.tcp_checks]]
     interval = "15s"
     timeout = "2s"
+
+# whisper.cpp (tiny model) needs about 300 MB while transcribing
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

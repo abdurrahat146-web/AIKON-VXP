@@ -12,6 +12,7 @@
 #include "vmstdlib.h"
 #include "vmsock.h"
 #include "vmtimer.h"
+#include "vmmm.h"
 #include "vm4res.h"
 
 #define SERVER_HOST  "example.com"   /* EDIT: your server */
@@ -39,6 +40,16 @@ static VMINT  g_reply_start = 0;
 static char   g_req_buf[INPUT_MAX + 8];
 static VMINT  g_req_len = 0;
 
+/* ---- voice dictation (built-in mic -> server whisper.cpp -> text) ---- */
+#define VOICE_MAX_BYTES 60000        /* ~40 s of AMR; longer clips are cut */
+static VMINT  g_rec = 0;             /* 1 while recording */
+static VMINT  g_voice_mode = 0;      /* 1 while a voice upload is in flight */
+static short  g_rec_wname[128];      /* real file name filled by the phone */
+static char*  g_vbuf = 0;            /* header + audio bytes to upload */
+static VMINT  g_vlen = 0, g_vsent = 0;
+static char   g_vtext[INPUT_MAX + 1];
+static VMINT  g_vtext_len = 0;
+
 static const char* KEYMAP[10] = {
     " 0", ".,?!'1-@", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"
 };
@@ -48,6 +59,9 @@ void handle_keyevt(VMINT event, VMINT keycode);
 void handle_penevt(VMINT event, VMINT x, VMINT y);
 static void draw(void);
 static void tcp_cb(VMINT handle, VMINT event);
+static void voice_toggle(void);
+static void voice_pump(VMINT handle);
+static void voice_done(void);
 
 static void hist_add(const char* s) {
     while (*s) {
@@ -123,30 +137,140 @@ static void tcp_cb(VMINT handle, VMINT event) {
     VMINT n;
     switch (event) {
     case VM_TCP_EVT_CONNECTED:
-        vm_tcp_write(handle, g_req_buf, g_req_len);
+        if (g_voice_mode) voice_pump(handle);
+        else vm_tcp_write(handle, g_req_buf, g_req_len);
+        break;
+    case VM_TCP_EVT_CAN_WRITE:
+        if (g_voice_mode) voice_pump(handle);
         break;
     case VM_TCP_EVT_CAN_READ:
         n = vm_tcp_read(handle, buf, sizeof(buf) - 1);
         if (n > 0) {
             buf[n] = 0;
-            hist_add(buf);
+            if (g_voice_mode) {
+                VMINT k;
+                for (k = 0; k < n && g_vtext_len < INPUT_MAX; k++)
+                    if (buf[k] >= 32 && buf[k] < 127) g_vtext[g_vtext_len++] = buf[k];
+                g_vtext[g_vtext_len] = 0;
+            } else hist_add(buf);
         } else if (n == VM_TCP_READ_EOF) {
-            vm_tcp_close(handle); g_tcp = -1; g_busy = 0;
+            vm_tcp_close(handle); g_tcp = -1;
+            if (g_voice_mode) voice_done(); else g_busy = 0;
         }
         break;
     case VM_TCP_EVT_PIPE_CLOSED:
-        g_tcp = -1; g_busy = 0;
+        g_tcp = -1;
+        if (g_voice_mode) voice_done(); else g_busy = 0;
         break;
     case VM_TCP_EVT_PIPE_BROKEN:
-        hist_add("[connection broken]"); g_tcp = -1; g_busy = 0;
+        g_tcp = -1;
+        if (g_voice_mode) { g_vtext_len = 0; g_vtext[0] = 0; voice_done(); }
+        else { hist_add("[connection broken]"); g_busy = 0; }
         break;
     case VM_TCP_EVT_HOST_NOT_FOUND:
-        hist_add("[server not found]"); g_tcp = -1; g_busy = 0;
+        g_tcp = -1;
+        if (g_voice_mode) { g_vtext_len = 0; g_vtext[0] = 0; voice_done(); }
+        else { hist_add("[server not found]"); g_busy = 0; }
         break;
     default:
         return;
     }
     draw();
+}
+
+static void voice_free(void) {
+    if (g_vbuf) { vm_free(g_vbuf); g_vbuf = 0; }
+    g_vlen = g_vsent = 0;
+}
+
+/* voice upload finished (or failed): put the text into the input line */
+static void voice_done(void) {
+    VMINT i;
+    g_voice_mode = 0; g_busy = 0;
+    voice_free();
+    vm_file_delete(g_rec_wname);
+    if (g_vtext_len > 0) {
+        commit_pending();
+        for (i = 0; i < g_vtext_len && g_in_len < INPUT_MAX; i++) g_in[g_in_len++] = g_vtext[i];
+        g_in[g_in_len] = 0;
+    } else {
+        hist_add("\n[voice failed]");
+    }
+}
+
+/* write as much of header+audio as the socket accepts; rest on CAN_WRITE */
+static void voice_pump(VMINT handle) {
+    while (g_vsent < g_vlen) {
+        VMINT chunk = g_vlen - g_vsent;
+        VMINT w;
+        if (chunk > 512) chunk = 512;
+        w = vm_tcp_write(handle, g_vbuf + g_vsent, chunk);
+        if (w <= 0) break;
+        g_vsent += w;
+    }
+}
+
+static void voice_upload(void) {
+    VMFILE f;
+    VMUINT size = 0, nread = 0;
+    char hdr[24];
+    VMINT hl;
+    f = vm_file_open(g_rec_wname, MODE_READ, 1);
+    if (f < 0) { hist_add("\n[no recording]"); return; }
+    vm_file_getfilesize(f, &size);
+    if (size == 0 || size > VOICE_MAX_BYTES) {
+        vm_file_close(f); vm_file_delete(g_rec_wname);
+        hist_add(size == 0 ? "\n[empty recording]" : "\n[recording too long]");
+        return;
+    }
+    hl = sprintf(hdr, "V %d\n", (int)size);
+    g_vbuf = (char*)vm_malloc(hl + size);
+    if (!g_vbuf) { vm_file_close(f); hist_add("\n[out of memory]"); return; }
+    {
+        VMINT i;
+        for (i = 0; i < hl; i++) g_vbuf[i] = hdr[i];
+    }
+    vm_file_read(f, g_vbuf + hl, size, &nread);
+    vm_file_close(f);
+    g_vlen = hl + (VMINT)nread;
+    g_vsent = 0;
+    g_vtext_len = 0; g_vtext[0] = 0;
+    g_voice_mode = 1; g_busy = 1;
+    g_tcp = vm_tcp_connect(SERVER_HOST, SERVER_PORT, SERVER_APN, tcp_cb);
+    if (g_tcp < 0) { hist_add("\n[cannot connect]"); voice_done(); g_vtext_len = 0; }
+}
+
+static void rec_cb(VMINT result) {
+    if (result != VM_RECORD_SUCCEED && g_rec) {
+        g_rec = 0;
+        hist_add("\n[recording error]");
+        draw();
+    }
+}
+
+/* # starts recording, # again stops it and sends it for transcription */
+static void voice_toggle(void) {
+    VMINT drv, tries;
+    if (g_busy) return;
+    commit_pending();
+    if (!g_rec) {
+        for (tries = 0; tries < 2; tries++) {
+            char dname[2];
+            drv = tries == 0 ? vm_get_removable_driver() : vm_get_system_driver();
+            if (drv < 0) continue;
+            dname[0] = (char)drv; dname[1] = 0;
+            if (vm_record_start((VMSTR)dname, (VMSTR)"aikon", (VMSTR)"voice",
+                                VM_FORMAT_AMR, g_rec_wname, rec_cb) == VM_RECORD_SUCCEED) {
+                g_rec = 1;
+                return;
+            }
+        }
+        hist_add("\n[mic start failed]");
+    } else {
+        g_rec = 0;
+        vm_record_stop();
+        voice_upload();
+    }
 }
 
 /* ---- drawing: wrap history into lines, show the tail + input box ---- */
@@ -205,7 +329,9 @@ static void draw(void) {
         line[k++] = '_';
         put(y, line, k);
     }
-    put(h - lh * 2, g_busy ? "waiting for reply..." : (g_upper ? "[ABC]" : "[abc]"), g_busy ? 20 : 5);
+    if (g_rec) put(h - lh * 2, "REC... # = stop", 15);
+    else if (g_busy) put(h - lh * 2, g_voice_mode ? "transcribing..." : "waiting for reply...", g_voice_mode ? 15 : 20);
+    else put(h - lh * 2, g_upper ? "[ABC]  # = voice" : "[abc]  # = voice", 15);
     put(h - lh, "Send            Del", 20);
     vm_graphic_flush_layer(layer_hdl, 1);
 }
@@ -237,6 +363,8 @@ void handle_sysevt(VMINT message, VMINT param) {
         break;
     case VM_MSG_QUIT:
         commit_pending();
+        if (g_rec) { vm_record_stop(); g_rec = 0; }
+        voice_free();
         if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
         if (layer_hdl[0] != -1) { vm_graphic_delete_layer(layer_hdl[0]); layer_hdl[0] = -1; }
         vm_res_deinit();
@@ -248,6 +376,8 @@ void handle_keyevt(VMINT event, VMINT keycode) {
     if (event != VM_KEY_EVENT_DOWN && event != VM_KEY_EVENT_REPEAT) return;
     if (keycode >= VM_KEY_NUM0 && keycode <= VM_KEY_NUM9) {
         type_key(keycode - VM_KEY_NUM0);
+    } else if (keycode == VM_KEY_POUND) {
+        voice_toggle();
     } else if (keycode == VM_KEY_STAR) {
         g_upper = !g_upper; commit_pending();
     } else if (keycode == VM_KEY_OK || keycode == VM_KEY_LEFT_SOFTKEY) {
