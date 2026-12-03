@@ -49,6 +49,8 @@ static char*  g_vbuf = 0;            /* header + audio bytes to upload */
 static VMINT  g_vlen = 0, g_vsent = 0;
 static VMINT  g_mic_ret = -99;       /* raw value vm_record_start returned */
 static VMINT  g_stop_ret = -99;
+static VMINT  g_stop_pending = 0;    /* waiting for the phone to finish writing */
+static VMINT  g_upl_timer = -1;
 static char   g_vtext[INPUT_MAX + 1];
 static VMINT  g_vtext_len = 0;
 
@@ -219,9 +221,15 @@ static void voice_upload(void) {
     VMINT hl;
     f = vm_file_open(g_rec_wname, MODE_READ, 1);
     if (f < 0) {
-        char m[64];
-        sprintf(m, "\n[no file: start=%d stop=%d name=%d]", (int)g_mic_ret, (int)g_stop_ret, (int)g_rec_wname[0]);
+        char m[48], nm[64];
+        nm[0] = 0;
+        vm_ucs2_to_ascii((VMSTR)nm, (VMINT)sizeof(nm), g_rec_wname);
+        nm[63] = 0;
+        sprintf(m, "\n[no file] s=%d t=%d", (int)g_mic_ret, (int)g_stop_ret);
         hist_add(m);
+        hist_add("\nname:");
+        hist_add("\n");
+        hist_add(nm);
         return;
     }
     vm_file_getfilesize(f, &size);
@@ -247,7 +255,19 @@ static void voice_upload(void) {
     if (g_tcp < 0) { hist_add("\n[cannot connect]"); voice_done(); g_vtext_len = 0; }
 }
 
+static void upl_timer(VMINT tid) {
+    if (g_upl_timer != -1) { vm_delete_timer(g_upl_timer); g_upl_timer = -1; }
+    if (g_stop_pending) { g_stop_pending = 0; voice_upload(); draw(); }
+}
+
 static void rec_cb(VMINT result) {
+    if (g_stop_pending) {                 /* phone reports the file is finished */
+        if (g_upl_timer != -1) { vm_delete_timer(g_upl_timer); g_upl_timer = -1; }
+        g_stop_pending = 0;
+        voice_upload();
+        draw();
+        return;
+    }
     if (result != VM_RECORD_SUCCEED && g_rec) {
         g_rec = 0;
         hist_add("\n[recording error]");
@@ -325,7 +345,9 @@ static void voice_toggle(void) {
     } else {
         g_rec = 0;
         g_stop_ret = vm_record_stop();
-        voice_upload();
+        g_stop_pending = 1;               /* upload when the phone says it is done, or after 2 s */
+        if (g_upl_timer != -1) vm_delete_timer(g_upl_timer);
+        g_upl_timer = vm_create_timer(2000, upl_timer);
     }
 }
 
