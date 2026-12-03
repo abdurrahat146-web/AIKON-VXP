@@ -3,7 +3,7 @@
  * Plain TCP for now: sends  "Q <text>\n"  and shows everything the server
  * sends back until it closes the connection. TLS comes later.
  * Keys: 0-9 type, * = shift case, UP/DOWN scroll, OK = send, left soft = menu,
- *       right soft or CLEAR = delete, RIGHT arrow = mic, BACK = quit. */
+ *       right soft or CLEAR = delete, # or RIGHT arrow = mic, BACK = quit. */
 
 #include "vmsys.h"
 #include "vmio.h"
@@ -299,9 +299,16 @@ static void voice_toggle(void) {
     if (!g_rec) {
         if (mic_start()) { g_rec = 1; return; }
         {
-            char m[64];
-            sprintf(m, "\n[mic failed rem=%d sys=%d]",
-                    (int)vm_get_removable_driver(), (int)vm_get_system_driver());
+            /* diagnostics: can the app create a file on the phone drive at all? */
+            char m[96];
+            short wp[40];
+            VMFILE tf = -99;
+            if (vm_ascii_to_ucs2(wp, (VMINT)sizeof(wp), (VMSTR)"C:\\aikon_t.txt") == 0) {
+                tf = vm_file_open(wp, MODE_CREATE_ALWAYS_WRITE, 1);
+                if (tf >= 0) { vm_file_close(tf); vm_file_delete(wp); }
+            }
+            sprintf(m, "\n[mic failed rem=%d sys=%d fs=%d]",
+                    (int)vm_get_removable_driver(), (int)vm_get_system_driver(), (int)tf);
             hist_add(m);
         }
     } else {
@@ -415,9 +422,9 @@ static void draw(void) {
         line[k++] = '_';
         put(y, line, k);
     }
-    if (g_rec) put(h - lh * 2, "REC... Right = stop", 19);
+    if (g_rec) put(h - lh * 2, "REC... # = stop", 14);
     else if (g_busy) put(h - lh * 2, g_voice_mode ? "transcribing..." : "waiting for reply...", g_voice_mode ? 15 : 20);
-    else put(h - lh * 2, g_upper ? "[ABC]  Right = mic" : "[abc]  Right = mic", 18);
+    else put(h - lh * 2, g_upper ? "[ABC]  # = mic" : "[abc]  # = mic", 14);
     put(h - lh, "Menu            Del", 20);
     vm_graphic_flush_layer(layer_hdl, 1);
 }
@@ -472,7 +479,7 @@ void handle_keyevt(VMINT event, VMINT keycode) {
     }
     if (keycode >= VM_KEY_NUM0 && keycode <= VM_KEY_NUM9) {
         type_key(keycode - VM_KEY_NUM0);
-    } else if (keycode == VM_KEY_RIGHT) {
+    } else if (keycode == VM_KEY_RIGHT || keycode == VM_KEY_POUND) {
         voice_toggle();
     } else if (keycode == VM_KEY_STAR) {
         g_upper = !g_upper; commit_pending();
