@@ -282,8 +282,9 @@ static void put(VMINT y, const char* s, VMINT len) {
     if (len > 90) len = 90;
     for (i = 0; i < len; i++) tmp[i] = s[i];
     tmp[len] = 0;
-    n = vm_ascii_to_ucs2(wide, 96, tmp);
-    if (n > 0) vm_graphic_textout_to_layer(layer_hdl[0], 2, y, wide, n);
+    /* vm_ascii_to_ucs2 returns 0 on success (NOT the length); size is in bytes */
+    n = vm_ascii_to_ucs2(wide, (VMINT)sizeof(wide), tmp);
+    if (n == 0 && len > 0) vm_graphic_textout_to_layer(layer_hdl[0], 2, y, wide, len);
 }
 
 static void draw(void) {
