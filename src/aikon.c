@@ -2,8 +2,8 @@
  * Type with the keypad (multi-tap), press OK / left soft key to send.
  * Plain TCP for now: sends  "Q <text>\n"  and shows everything the server
  * sends back until it closes the connection. TLS comes later.
- * Keys: 0-9 type, * = shift case, # = new line char off, UP/DOWN scroll,
- *       OK or left soft = send, right soft or CLEAR = delete, BACK = quit. */
+ * Keys: 0-9 type, * = shift case, UP/DOWN scroll, OK = send, left soft = menu,
+ *       right soft or CLEAR = delete, RIGHT arrow = mic, BACK = quit. */
 
 #include "vmsys.h"
 #include "vmio.h"
@@ -248,28 +248,81 @@ static void rec_cb(VMINT result) {
     }
 }
 
-/* # starts recording, # again stops it and sends it for transcription */
+/* ---- themes + menu ---- */
+typedef struct { unsigned short bg, fg, acc; const char* name; } theme_t;
+static const theme_t THEMES[4] = {
+    {0xFFFF, 0x0000, 0x001F, "Light"},
+    {0x0000, 0xFFFF, 0xFD20, "Dark"},
+    {0x0000, 0x07E0, 0xFFE0, "Terminal"},
+    {0x0010, 0xFFFF, 0x07FF, "Ocean"}
+};
+#define MENU_N 5
+static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0;
+
+static void setc(unsigned short c) {
+    vm_graphic_color col;
+    VMUINT r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+    col.vm_color_565 = c;
+    col.vm_color_888 = ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+    vm_graphic_setcolor(&col);
+}
+
+/* Try many drive/folder spellings: the SDK docs do not say which one this phone wants. */
+static VMINT mic_start(void) {
+    VMINT drvs[2], di, df, dd, ff;
+    static const char* dirs[3] = {"", "rec", "aikon"};
+    drvs[0] = vm_get_removable_driver();
+    drvs[1] = vm_get_system_driver();
+    for (di = 0; di < 2; di++) {
+        char d1[2], d2[3], d3[4];
+        if (drvs[di] < 0) continue;
+        d1[0] = (char)drvs[di]; d1[1] = 0;
+        d2[0] = d1[0]; d2[1] = ':'; d2[2] = 0;
+        d3[0] = d1[0]; d3[1] = ':'; d3[2] = '\\'; d3[3] = 0;
+        for (df = 0; df < 3; df++) {
+            const char* dn = df == 0 ? d1 : (df == 1 ? d2 : d3);
+            for (dd = 0; dd < 3; dd++)
+                for (ff = 0; ff < 2; ff++)
+                    if (vm_record_start((VMSTR)dn, (VMSTR)dirs[dd], (VMSTR)"voice",
+                            ff == 0 ? VM_FORMAT_AMR : VM_FORMAT_WAV, g_rec_wname, rec_cb)
+                        == VM_RECORD_SUCCEED)
+                        return 1;
+        }
+    }
+    return 0;
+}
+
+/* Right arrow (or menu > Voice) starts recording; again stops and sends it */
 static void voice_toggle(void) {
-    VMINT drv, tries;
     if (g_busy) return;
     commit_pending();
     if (!g_rec) {
-        for (tries = 0; tries < 2; tries++) {
-            char dname[2];
-            drv = tries == 0 ? vm_get_removable_driver() : vm_get_system_driver();
-            if (drv < 0) continue;
-            dname[0] = (char)drv; dname[1] = 0;
-            if (vm_record_start((VMSTR)dname, (VMSTR)"aikon", (VMSTR)"voice",
-                                VM_FORMAT_AMR, g_rec_wname, rec_cb) == VM_RECORD_SUCCEED) {
-                g_rec = 1;
-                return;
-            }
+        if (mic_start()) { g_rec = 1; return; }
+        {
+            char m[64];
+            sprintf(m, "\n[mic failed rem=%d sys=%d]",
+                    (int)vm_get_removable_driver(), (int)vm_get_system_driver());
+            hist_add(m);
         }
-        hist_add("\n[mic start failed]");
     } else {
         g_rec = 0;
         vm_record_stop();
         voice_upload();
+    }
+}
+
+static void quit_app(void) {
+    if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
+    vm_exit_app();
+}
+
+static void menu_select(void) {
+    switch (g_menu_sel) {
+    case 0: g_menu = 0; voice_toggle(); break;
+    case 1: g_theme = (g_theme + 1) & 3; break;
+    case 2: g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; hist_add("Chat cleared."); g_menu = 0; break;
+    case 3: quit_app(); break;
+    default: g_menu = 0; break;
     }
 }
 
@@ -287,20 +340,50 @@ static void put(VMINT y, const char* s, VMINT len) {
     if (n == 0 && len > 0) vm_graphic_textout_to_layer(layer_hdl[0], 2, y, wide, len);
 }
 
+static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
+
+static void draw_menu(VMINT w, VMINT h, VMINT lh) {
+    static const char* labels[MENU_N] = {"Voice (mic)", 0, "Clear chat", "Exit", "Close menu"};
+    VMINT i, y = 2 + lh * 2;
+    const theme_t* t = &THEMES[g_theme];
+    put(2, "AIKON menu", 10);
+    for (i = 0; i < MENU_N; i++, y += lh + 4) {
+        char line[40];
+        if (i == 1) sprintf(line, "Theme: %s", t->name);
+        else sprintf(line, "%s", labels[i]);
+        if (i == g_menu_sel) {
+            setc(t->acc);
+            vm_graphic_fill_rect_ex(layer_hdl[0], 0, y - 2, w, lh + 3);
+            setc(t->bg);
+            put(y, line, slen(line));
+            setc(t->fg);
+        } else {
+            put(y, line, slen(line));
+        }
+    }
+    put(h - lh, "Select          Back", 20);
+}
+
 static void draw(void) {
-    vm_graphic_color c;
     VMINT w, h, lh, cpl, rows, y, i, total = 0;
     VMINT starts[256], lens[256];
     VMINT pos = 0, ls = 0, col = 0;
     VMINT first, last;
+    const theme_t* t = &THEMES[g_theme];
     if (layer_hdl[0] == -1) return;
     w = vm_graphic_get_screen_width();
     h = vm_graphic_get_screen_height();
     lh = vm_graphic_get_character_height() + 1;
     cpl = 0; while ((cpl + 1) * 9 <= w) cpl++; if (cpl < 10) cpl = 10; if (cpl > 80) cpl = 80;
-    c.vm_color_565 = VM_COLOR_WHITE; vm_graphic_setcolor(&c);
+    setc(t->bg);
     vm_graphic_fill_rect_ex(layer_hdl[0], 0, 0, w, h);
-    c.vm_color_565 = VM_COLOR_BLACK; vm_graphic_setcolor(&c);
+    setc(t->fg);
+
+    if (g_menu) {
+        draw_menu(w, h, lh);
+        vm_graphic_flush_layer(layer_hdl, 1);
+        return;
+    }
 
     /* break history into display lines (newline or width) */
     while (pos <= g_hist_len && total < 256) {
@@ -321,7 +404,9 @@ static void draw(void) {
 
     /* input box */
     y = h - lh * 3;
+    setc(t->acc);
     vm_graphic_fill_rect_ex(layer_hdl[0], 0, y - 2, w, 1);
+    setc(t->fg);
     {
         VMINT from = g_in_len > cpl - 2 ? g_in_len - (cpl - 2) : 0;
         char line[96]; VMINT k = 0;
@@ -330,10 +415,10 @@ static void draw(void) {
         line[k++] = '_';
         put(y, line, k);
     }
-    if (g_rec) put(h - lh * 2, "REC... # = stop", 15);
+    if (g_rec) put(h - lh * 2, "REC... Right = stop", 19);
     else if (g_busy) put(h - lh * 2, g_voice_mode ? "transcribing..." : "waiting for reply...", g_voice_mode ? 15 : 20);
-    else put(h - lh * 2, g_upper ? "[ABC]  # = voice" : "[abc]  # = voice", 15);
-    put(h - lh, "Send            Del", 20);
+    else put(h - lh * 2, g_upper ? "[ABC]  Right = mic" : "[abc]  Right = mic", 18);
+    put(h - lh, "Menu            Del", 20);
     vm_graphic_flush_layer(layer_hdl, 1);
 }
 
@@ -375,14 +460,26 @@ void handle_sysevt(VMINT message, VMINT param) {
 
 void handle_keyevt(VMINT event, VMINT keycode) {
     if (event != VM_KEY_EVENT_DOWN && event != VM_KEY_EVENT_REPEAT) return;
+    if (g_menu) {
+        if (keycode == VM_KEY_UP) { g_menu_sel = (g_menu_sel + MENU_N - 1) % MENU_N; }
+        else if (keycode == VM_KEY_DOWN) { g_menu_sel = (g_menu_sel + 1) % MENU_N; }
+        else if (keycode == VM_KEY_LEFT) { if (g_menu_sel == 1) g_theme = (g_theme + 3) & 3; }
+        else if (keycode == VM_KEY_RIGHT) { if (g_menu_sel == 1) g_theme = (g_theme + 1) & 3; }
+        else if (keycode == VM_KEY_OK || keycode == VM_KEY_LEFT_SOFTKEY) { menu_select(); }
+        else if (keycode == VM_KEY_BACK || keycode == VM_KEY_RIGHT_SOFTKEY || keycode == VM_KEY_CLEAR) { g_menu = 0; }
+        if (layer_hdl[0] != -1 || g_menu == 0) draw();
+        return;
+    }
     if (keycode >= VM_KEY_NUM0 && keycode <= VM_KEY_NUM9) {
         type_key(keycode - VM_KEY_NUM0);
-    } else if (keycode == VM_KEY_POUND) {
+    } else if (keycode == VM_KEY_RIGHT) {
         voice_toggle();
     } else if (keycode == VM_KEY_STAR) {
         g_upper = !g_upper; commit_pending();
-    } else if (keycode == VM_KEY_OK || keycode == VM_KEY_LEFT_SOFTKEY) {
+    } else if (keycode == VM_KEY_OK) {
         send_message();
+    } else if (keycode == VM_KEY_LEFT_SOFTKEY) {
+        commit_pending(); g_menu = 1; g_menu_sel = 0;
     } else if (keycode == VM_KEY_RIGHT_SOFTKEY || keycode == VM_KEY_CLEAR) {
         commit_pending();
         if (g_in_len > 0) g_in[--g_in_len] = 0;
@@ -391,8 +488,7 @@ void handle_keyevt(VMINT event, VMINT keycode) {
     } else if (keycode == VM_KEY_DOWN) {
         if (g_scroll > 0) g_scroll--;
     } else if (keycode == VM_KEY_BACK) {
-        if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
-        vm_exit_app();
+        quit_app();
         return;
     }
     draw();
