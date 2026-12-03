@@ -314,8 +314,9 @@ static VMINT mic_start(void) {
                     g_rec_wname[0] = 0;
                     g_mic_ret = vm_record_start((VMSTR)dn, (VMSTR)dirs[dd], (VMSTR)"voice",
                             ff == 0 ? VM_FORMAT_AMR : VM_FORMAT_WAV, g_rec_wname, rec_cb);
-                    /* success = documented value 1, OR the phone filled in a file name */
-                    if (g_mic_ret == VM_RECORD_SUCCEED || g_rec_wname[0] != 0)
+                    /* the phone fills in a file name even when it refuses to record,
+                       so only the documented success value (1) counts */
+                    if (g_mic_ret == VM_RECORD_SUCCEED)
                         return 1;
                 }
         }
