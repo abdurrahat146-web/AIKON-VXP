@@ -252,7 +252,7 @@ static void rec_cb(VMINT result) {
 typedef struct { unsigned short bg, fg, acc; const char* name; } theme_t;
 static const theme_t THEMES[4] = {
     {0xFFFF, 0x0000, 0x001F, "Light"},
-    {0x0000, 0xFFFF, 0xFD20, "Dark"},
+    {0x0000, 0xFFFF, 0xBDF7, "Dark"},
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
