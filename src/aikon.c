@@ -47,6 +47,8 @@ static VMINT  g_voice_mode = 0;      /* 1 while a voice upload is in flight */
 static short  g_rec_wname[128];      /* real file name filled by the phone */
 static char*  g_vbuf = 0;            /* header + audio bytes to upload */
 static VMINT  g_vlen = 0, g_vsent = 0;
+static VMINT  g_mic_ret = -99;       /* raw value vm_record_start returned */
+static VMINT  g_stop_ret = -99;
 static char   g_vtext[INPUT_MAX + 1];
 static VMINT  g_vtext_len = 0;
 
@@ -216,7 +218,12 @@ static void voice_upload(void) {
     char hdr[24];
     VMINT hl;
     f = vm_file_open(g_rec_wname, MODE_READ, 1);
-    if (f < 0) { hist_add("\n[no recording]"); return; }
+    if (f < 0) {
+        char m[64];
+        sprintf(m, "\n[no file: start=%d stop=%d name=%d]", (int)g_mic_ret, (int)g_stop_ret, (int)g_rec_wname[0]);
+        hist_add(m);
+        return;
+    }
     vm_file_getfilesize(f, &size);
     if (size == 0 || size > VOICE_MAX_BYTES) {
         vm_file_close(f); vm_file_delete(g_rec_wname);
@@ -270,7 +277,7 @@ static void setc(unsigned short c) {
 /* Try many drive/folder spellings: the SDK docs do not say which one this phone wants. */
 static VMINT mic_start(void) {
     VMINT drvs[2], di, df, dd, ff;
-    static const char* dirs[3] = {"", "rec", "aikon"};
+    static const char* dirs[3] = {"rec", "", "aikon"};
     drvs[0] = vm_get_removable_driver();
     drvs[1] = vm_get_system_driver();
     for (di = 0; di < 2; di++) {
@@ -283,10 +290,14 @@ static VMINT mic_start(void) {
             const char* dn = df == 0 ? d1 : (df == 1 ? d2 : d3);
             for (dd = 0; dd < 3; dd++)
                 for (ff = 0; ff < 2; ff++)
-                    if (vm_record_start((VMSTR)dn, (VMSTR)dirs[dd], (VMSTR)"voice",
-                            ff == 0 ? VM_FORMAT_AMR : VM_FORMAT_WAV, g_rec_wname, rec_cb)
-                        == VM_RECORD_SUCCEED)
+                {
+                    g_rec_wname[0] = 0;
+                    g_mic_ret = vm_record_start((VMSTR)dn, (VMSTR)dirs[dd], (VMSTR)"voice",
+                            ff == 0 ? VM_FORMAT_AMR : VM_FORMAT_WAV, g_rec_wname, rec_cb);
+                    /* success = documented value 1, OR the phone filled in a file name */
+                    if (g_mic_ret == VM_RECORD_SUCCEED || g_rec_wname[0] != 0)
                         return 1;
+                }
         }
     }
     return 0;
@@ -307,13 +318,13 @@ static void voice_toggle(void) {
                 tf = vm_file_open(wp, MODE_CREATE_ALWAYS_WRITE, 1);
                 if (tf >= 0) { vm_file_close(tf); vm_file_delete(wp); }
             }
-            sprintf(m, "\n[mic failed rem=%d sys=%d fs=%d]",
-                    (int)vm_get_removable_driver(), (int)vm_get_system_driver(), (int)tf);
+            sprintf(m, "\n[mic failed ret=%d sys=%d fs=%d]",
+                    (int)g_mic_ret, (int)vm_get_system_driver(), (int)tf);
             hist_add(m);
         }
     } else {
         g_rec = 0;
-        vm_record_stop();
+        g_stop_ret = vm_record_stop();
         voice_upload();
     }
 }
