@@ -3,7 +3,7 @@
  * Plain TCP for now: sends  "Q <text>\n"  and shows everything the server
  * sends back until it closes the connection. TLS comes later.
  * Keys: 0-9 type, * = shift case, UP/DOWN scroll, OK = send, left soft = menu,
- *       right soft or CLEAR = delete, # or RIGHT arrow = mic, BACK = quit. */
+ *       right soft or CLEAR = delete, # or RIGHT arrow = voice note, BACK = quit. */
 
 #include "vmsys.h"
 #include "vmio.h"
@@ -40,17 +40,16 @@ static VMINT  g_reply_start = 0;
 static char   g_req_buf[INPUT_MAX + 8];
 static VMINT  g_req_len = 0;
 
-/* ---- voice dictation (built-in mic -> server whisper.cpp -> text) ---- */
-#define VOICE_MAX_BYTES 60000        /* ~40 s of AMR; longer clips are cut */
-static VMINT  g_rec = 0;             /* 1 while recording */
+/* ---- voice note: newest .3gp video on the phone -> server (whisper) -> text ---- */
+#define VOICE_MAX_BYTES 300000
 static VMINT  g_voice_mode = 0;      /* 1 while a voice upload is in flight */
-static short  g_rec_wname[128];      /* real file name filled by the phone */
-static char*  g_vbuf = 0;            /* header + audio bytes to upload */
-static VMINT  g_vlen = 0, g_vsent = 0;
-static VMINT  g_mic_ret = -99;       /* raw value vm_record_start returned */
-static VMINT  g_stop_ret = -99;
-static VMINT  g_stop_pending = 0;    /* waiting for the phone to finish writing */
-static VMINT  g_upl_timer = -1;
+static VMFILE g_vfile = -1;          /* the clip being streamed */
+static char   g_vhdr[24];
+static VMINT  g_vhdr_len = 0, g_vhdr_sent = 0;
+static VMUINT g_vsize = 0, g_vsent = 0;
+static char   g_vchunk[512];
+static VMINT  g_vchunk_len = 0, g_vchunk_sent = 0;
+static short  g_vname[MAX_APP_NAME_LEN];   /* full path of the newest clip */
 static char   g_vtext[INPUT_MAX + 1];
 static VMINT  g_vtext_len = 0;
 
@@ -183,16 +182,14 @@ static void tcp_cb(VMINT handle, VMINT event) {
 }
 
 static void voice_free(void) {
-    if (g_vbuf) { vm_free(g_vbuf); g_vbuf = 0; }
-    g_vlen = g_vsent = 0;
+    if (g_vfile >= 0) { vm_file_close(g_vfile); g_vfile = -1; }
 }
 
-/* voice upload finished (or failed): put the text into the input line */
+/* upload finished (or failed): put the text into the input line. The clip is left alone. */
 static void voice_done(void) {
     VMINT i;
     g_voice_mode = 0; g_busy = 0;
     voice_free();
-    vm_file_delete(g_rec_wname);
     if (g_vtext_len > 0) {
         commit_pending();
         for (i = 0; i < g_vtext_len && g_in_len < INPUT_MAX; i++) g_in[g_in_len++] = g_vtext[i];
@@ -202,77 +199,80 @@ static void voice_done(void) {
     }
 }
 
-/* write as much of header+audio as the socket accepts; rest on CAN_WRITE */
+/* send the header, then the clip in 512-byte pieces; continues on CAN_WRITE */
 static void voice_pump(VMINT handle) {
-    while (g_vsent < g_vlen) {
-        VMINT chunk = g_vlen - g_vsent;
+    for (;;) {
         VMINT w;
-        if (chunk > 512) chunk = 512;
-        w = vm_tcp_write(handle, g_vbuf + g_vsent, chunk);
-        if (w <= 0) break;
-        g_vsent += w;
+        if (g_vhdr_sent < g_vhdr_len) {
+            w = vm_tcp_write(handle, g_vhdr + g_vhdr_sent, g_vhdr_len - g_vhdr_sent);
+            if (w <= 0) return;
+            g_vhdr_sent += w;
+            continue;
+        }
+        if (g_vchunk_sent >= g_vchunk_len) {
+            VMUINT nread = 0;
+            if (g_vfile < 0 || g_vsent >= g_vsize) return;
+            if (vm_file_read(g_vfile, g_vchunk, sizeof(g_vchunk), &nread) < 0 || nread == 0) return;
+            g_vchunk_len = (VMINT)nread; g_vchunk_sent = 0;
+        }
+        w = vm_tcp_write(handle, g_vchunk + g_vchunk_sent, g_vchunk_len - g_vchunk_sent);
+        if (w <= 0) return;
+        g_vchunk_sent += w; g_vsent += (VMUINT)w;
     }
 }
 
-static void voice_upload(void) {
-    VMFILE f;
-    VMUINT size = 0, nread = 0;
-    char hdr[24];
-    VMINT hl;
-    f = vm_file_open(g_rec_wname, MODE_READ, 1);
-    if (f < 0) {
-        char m[48], nm[64];
-        nm[0] = 0;
-        vm_ucs2_to_ascii((VMSTR)nm, (VMINT)sizeof(nm), g_rec_wname);
-        nm[63] = 0;
-        sprintf(m, "\n[no file] s=%d t=%d", (int)g_mic_ret, (int)g_stop_ret);
-        hist_add(m);
-        hist_add("\nname:");
-        hist_add("\n");
-        hist_add(nm);
-        return;
-    }
-    vm_file_getfilesize(f, &size);
-    if (size == 0 || size > VOICE_MAX_BYTES) {
-        vm_file_close(f); vm_file_delete(g_rec_wname);
-        hist_add(size == 0 ? "\n[empty recording]" : "\n[recording too long]");
-        return;
-    }
-    hl = sprintf(hdr, "V %d\n", (int)size);
-    g_vbuf = (char*)vm_malloc(hl + size);
-    if (!g_vbuf) { vm_file_close(f); hist_add("\n[out of memory]"); return; }
-    {
-        VMINT i;
-        for (i = 0; i < hl; i++) g_vbuf[i] = hdr[i];
-    }
-    vm_file_read(f, g_vbuf + hl, size, &nread);
-    vm_file_close(f);
-    g_vlen = hl + (VMINT)nread;
-    g_vsent = 0;
-    g_vtext_len = 0; g_vtext[0] = 0;
-    g_voice_mode = 1; g_busy = 1;
-    g_tcp = vm_tcp_connect(SERVER_HOST, SERVER_PORT, SERVER_APN, tcp_cb);
-    if (g_tcp < 0) { hist_add("\n[cannot connect]"); voice_done(); g_vtext_len = 0; }
+/* ---- find the newest .3gp anywhere on the phone drive (depth <= 3) ---- */
+static VMINT wlen(const short* w) { VMINT n = 0; while (w[n]) n++; return n; }
+
+static VMINT is_3gp(const short* n) {
+    VMINT l = wlen(n);
+    if (l < 5) return 0;
+    return n[l-4] == '.' && (n[l-3] | 32) == '3' && (n[l-2] | 32) == 'g' && (n[l-1] | 32) == 'p';
 }
 
-static void upl_timer(VMINT tid) {
-    if (g_upl_timer != -1) { vm_delete_timer(g_upl_timer); g_upl_timer = -1; }
-    if (g_stop_pending) { g_stop_pending = 0; voice_upload(); draw(); }
+static VMINT is_newer(const vm_time_t* a, const vm_time_t* b) {
+    if (a->year != b->year) return a->year > b->year;
+    if (a->mon != b->mon) return a->mon > b->mon;
+    if (a->day != b->day) return a->day > b->day;
+    if (a->hour != b->hour) return a->hour > b->hour;
+    if (a->min != b->min) return a->min > b->min;
+    return a->sec > b->sec;
 }
 
-static void rec_cb(VMINT result) {
-    if (g_stop_pending) {                 /* phone reports the file is finished */
-        if (g_upl_timer != -1) { vm_delete_timer(g_upl_timer); g_upl_timer = -1; }
-        g_stop_pending = 0;
-        voice_upload();
-        draw();
-        return;
-    }
-    if (result != VM_RECORD_SUCCEED && g_rec) {
-        g_rec = 0;
-        hist_add("\n[recording error]");
-        draw();
-    }
+static void scan_dir(const short* dir, VMINT depth, vm_time_t* best, VMINT* found) {
+    short pat[MAX_APP_NAME_LEN];
+    vm_fileinfo_ext e;
+    VMINT h, dl = wlen(dir), i;
+    if (dl > 200) return;
+    for (i = 0; i < dl; i++) pat[i] = dir[i];
+    pat[dl] = '*'; pat[dl + 1] = 0;
+    h = vm_find_first_ext(pat, &e);
+    if (h < 0) return;
+    do {
+        if (e.attributes & VM_FS_ATTR_DIR) {
+            if (depth < 3 && !(e.filefullname[0] == '.' && (e.filefullname[1] == 0 ||
+                (e.filefullname[1] == '.' && e.filefullname[2] == 0)))) {
+                short sub[MAX_APP_NAME_LEN];
+                VMINT nl = wlen(e.filefullname);
+                if (dl + nl + 2 < MAX_APP_NAME_LEN) {
+                    for (i = 0; i < dl; i++) sub[i] = dir[i];
+                    for (i = 0; i < nl; i++) sub[dl + i] = e.filefullname[i];
+                    sub[dl + nl] = '\\'; sub[dl + nl + 1] = 0;
+                    scan_dir(sub, depth + 1, best, found);
+                }
+            }
+        } else if (is_3gp(e.filefullname)) {
+            VMINT nl = wlen(e.filefullname);
+            if (dl + nl + 1 < MAX_APP_NAME_LEN && (!*found || is_newer(&e.modify_datetime, best))) {
+                for (i = 0; i < dl; i++) g_vname[i] = dir[i];
+                for (i = 0; i < nl; i++) g_vname[dl + i] = e.filefullname[i];
+                g_vname[dl + nl] = 0;
+                *best = e.modify_datetime;
+                *found = 1;
+            }
+        }
+    } while (vm_find_next_ext(h, &e) == 0);
+    vm_find_close(h);
 }
 
 /* ---- themes + menu ---- */
@@ -294,61 +294,42 @@ static void setc(unsigned short c) {
     vm_graphic_setcolor(&col);
 }
 
-/* Try many drive/folder spellings: the SDK docs do not say which one this phone wants. */
-static VMINT mic_start(void) {
-    VMINT drvs[2], di, df, dd, ff;
-    static const char* dirs[3] = {"rec", "", "aikon"};
-    drvs[0] = vm_get_removable_driver();
-    drvs[1] = vm_get_system_driver();
-    for (di = 0; di < 2; di++) {
-        char d1[2], d2[3], d3[4];
-        if (drvs[di] < 0) continue;
-        d1[0] = (char)drvs[di]; d1[1] = 0;
-        d2[0] = d1[0]; d2[1] = ':'; d2[2] = 0;
-        d3[0] = d1[0]; d3[1] = ':'; d3[2] = '\\'; d3[3] = 0;
-        for (df = 0; df < 3; df++) {
-            const char* dn = df == 0 ? d1 : (df == 1 ? d2 : d3);
-            for (dd = 0; dd < 3; dd++)
-                for (ff = 0; ff < 2; ff++)
-                {
-                    g_rec_wname[0] = 0;
-                    g_mic_ret = vm_record_start((VMSTR)dn, (VMSTR)dirs[dd], (VMSTR)"voice",
-                            ff == 0 ? VM_FORMAT_AMR : VM_FORMAT_WAV, g_rec_wname, rec_cb);
-                    /* the phone fills in a file name even when it refuses to record,
-                       so only the documented success value (1) counts */
-                    if (g_mic_ret == VM_RECORD_SUCCEED)
-                        return 1;
-                }
-        }
-    }
-    return 0;
-}
-
-/* Right arrow (or menu > Voice) starts recording; again stops and sends it */
+/* # or menu > Voice note: send the newest .3gp video to the server for transcription */
 static void voice_toggle(void) {
+    short root[4];
+    vm_time_t best;
+    VMINT found = 0, drv;
+    VMUINT size = 0;
+    VMFILE f;
+    char m[48];
     if (g_busy) return;
     commit_pending();
-    if (!g_rec) {
-        if (mic_start()) { g_rec = 1; return; }
-        {
-            /* diagnostics: can the app create a file on the phone drive at all? */
-            char m[96];
-            short wp[40];
-            VMFILE tf = -99;
-            if (vm_ascii_to_ucs2(wp, (VMINT)sizeof(wp), (VMSTR)"C:\\aikon_t.txt") == 0) {
-                tf = vm_file_open(wp, MODE_CREATE_ALWAYS_WRITE, 1);
-                if (tf >= 0) { vm_file_close(tf); vm_file_delete(wp); }
-            }
-            sprintf(m, "\n[mic failed ret=%d sys=%d fs=%d]",
-                    (int)g_mic_ret, (int)vm_get_system_driver(), (int)tf);
-            hist_add(m);
-        }
-    } else {
-        g_rec = 0;
-        g_stop_ret = vm_record_stop();
-        g_stop_pending = 1;               /* upload when the phone says it is done, or after 2 s */
-        if (g_upl_timer != -1) vm_delete_timer(g_upl_timer);
-        g_upl_timer = vm_create_timer(2000, upl_timer);
+    drv = vm_get_system_driver();
+    if (drv < 0) { hist_add("\n[no phone drive]"); return; }
+    root[0] = (short)drv; root[1] = ':'; root[2] = '\\'; root[3] = 0;
+    best.year = best.mon = best.day = best.hour = best.min = best.sec = 0;
+    g_vname[0] = 0;
+    scan_dir(root, 0, &best, &found);
+    if (!found) { hist_add("\n[no .3gp clip found]"); return; }
+    f = vm_file_open(g_vname, MODE_READ, 1);
+    if (f < 0) { hist_add("\n[cannot open clip]"); return; }
+    vm_file_getfilesize(f, &size);
+    if (size == 0 || size > VOICE_MAX_BYTES) {
+        vm_file_close(f);
+        hist_add(size == 0 ? "\n[clip is empty]" : "\n[clip too big, max 300 KB]");
+        return;
+    }
+    g_vfile = f; g_vsize = size; g_vsent = 0;
+    g_vhdr_len = sprintf(g_vhdr, "V %d\n", (int)size);
+    g_vhdr_sent = 0; g_vchunk_len = g_vchunk_sent = 0;
+    g_vtext_len = 0; g_vtext[0] = 0;
+    sprintf(m, "\n[sending clip %d KB]", (int)(size >> 10));
+    hist_add(m);
+    g_voice_mode = 1; g_busy = 1;
+    g_tcp = vm_tcp_connect(SERVER_HOST, SERVER_PORT, SERVER_APN, tcp_cb);
+    if (g_tcp < 0) {
+        hist_add("\n[cannot connect]");
+        g_voice_mode = 0; g_busy = 0; voice_free();
     }
 }
 
@@ -384,7 +365,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice (mic)", 0, "Clear chat", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note (3gp)", 0, "Clear chat", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
@@ -456,9 +437,8 @@ static void draw(void) {
         line[k++] = '_';
         put(y, line, k);
     }
-    if (g_rec) put(h - lh * 2, "REC... # = stop", 14);
-    else if (g_busy) put(h - lh * 2, g_voice_mode ? "transcribing..." : "waiting for reply...", g_voice_mode ? 15 : 20);
-    else put(h - lh * 2, g_upper ? "[ABC]  # = mic" : "[abc]  # = mic", 14);
+    if (g_busy) put(h - lh * 2, g_voice_mode ? "transcribing..." : "waiting for reply...", g_voice_mode ? 15 : 20);
+    else put(h - lh * 2, g_upper ? "[ABC]  # = voice" : "[abc]  # = voice", 16);
     put(h - lh, "Menu            Del", 20);
     vm_graphic_flush_layer(layer_hdl, 1);
 }
@@ -490,7 +470,6 @@ void handle_sysevt(VMINT message, VMINT param) {
         break;
     case VM_MSG_QUIT:
         commit_pending();
-        if (g_rec) { vm_record_stop(); g_rec = 0; }
         voice_free();
         if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
         if (layer_hdl[0] != -1) { vm_graphic_delete_layer(layer_hdl[0]); layer_hdl[0] = -1; }

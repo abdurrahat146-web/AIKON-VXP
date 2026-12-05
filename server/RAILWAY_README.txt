@@ -6,3 +6,6 @@ AIKON-VXP server on Railway (plain TCP, no card)
 5. Service -> Settings -> Networking -> TCP Proxy -> internal port 8080
 6. Copy the address it shows (name.proxy.rlwy.net:NNNNN). Send it to Claude.
 Test in a phone browser: http://that-address/ shows "pong".
+
+(Voice notes need the whisper Dockerfile, which is now "Dockerfile". The chat-only version is Dockerfile.slim.)
+Railway free plan has 0.5 GB RAM per service; whisper tiny + ffmpeg should fit, but if the voice step fails, check the logs for memory errors.

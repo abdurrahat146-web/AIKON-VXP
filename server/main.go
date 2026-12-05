@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const maxAudio = 200000
+const maxAudio = 400000
 
 func env(k, d string) string {
 	if v := os.Getenv(k); v != "" {
@@ -54,7 +54,7 @@ func transcribe(audio []byte) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	amr := filepath.Join(dir, "in.amr")
+	amr := filepath.Join(dir, "in.bin") // AMR or 3GP video; ffmpeg detects the format
 	wav := filepath.Join(dir, "in.wav")
 	if err := os.WriteFile(amr, audio, 0o600); err != nil {
 		return "", err
@@ -62,7 +62,7 @@ func transcribe(audio []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, ffmpegBin, "-y", "-loglevel", "error",
-		"-i", amr, "-ar", "16000", "-ac", "1", wav).CombinedOutput(); err != nil {
+		"-i", amr, "-vn", "-ar", "16000", "-ac", "1", wav).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("ffmpeg: %v: %s", err, out)
 	}
 	out, err := exec.CommandContext(ctx, whisperBin, "-m", whisperMdl, "-f", wav,
