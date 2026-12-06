@@ -294,23 +294,39 @@ static void setc(unsigned short c) {
     vm_graphic_setcolor(&col);
 }
 
-/* # or menu > Voice note: send the newest .3gp video to the server for transcription */
-static void voice_toggle(void) {
-    short root[4];
-    vm_time_t best;
-    VMINT found = 0, drv;
+/* ---- real microphone attempt, copied from how BitcoinMRE records on a real S30+ phone:
+   stop all audio first, app's own drive, folder "\", AMR ---- */
+static VMINT  g_rec = 0, g_mic_ret = -99, g_rec_timer = -1;
+static short  g_rec_wname[260];
+static void rec_cb(VMINT result) { (void)result; }
+
+static VMINT mic_start(void) {
+    VMINT drvs[2], di, dd;
+    short app[MAX_APP_NAME_LEN];
+    static const char* dirs[2] = {"\\", "rec"};
+    app[0] = 0;
+    drvs[0] = (vm_get_exec_filename(app) == 0 && app[0]) ? (VMINT)app[0] : -1;
+    drvs[1] = vm_get_system_driver();
+    for (di = 0; di < 2; di++) {
+        char dn[2];
+        if (drvs[di] < 0) continue;
+        dn[0] = (char)drvs[di]; dn[1] = 0;
+        for (dd = 0; dd < 2; dd++) {
+            vm_audio_stop_all();
+            { int k; for (k = 0; k < 260; k++) g_rec_wname[k] = 0; }
+            g_mic_ret = vm_record_start((VMSTR)dn, (VMSTR)dirs[dd], (VMSTR)"aikrec",
+                                        VM_FORMAT_AMR, g_rec_wname, rec_cb);
+            if (g_mic_ret == VM_RECORD_SUCCEED) return 1;
+        }
+    }
+    return 0;
+}
+
+/* shared: open the file named in g_vname and stream it to the server */
+static void voice_send_g_vname(void) {
     VMUINT size = 0;
     VMFILE f;
     char m[48];
-    if (g_busy) return;
-    commit_pending();
-    drv = vm_get_system_driver();
-    if (drv < 0) { hist_add("\n[no phone drive]"); return; }
-    root[0] = (short)drv; root[1] = ':'; root[2] = '\\'; root[3] = 0;
-    best.year = best.mon = best.day = best.hour = best.min = best.sec = 0;
-    g_vname[0] = 0;
-    scan_dir(root, 0, &best, &found);
-    if (!found) { hist_add("\n[no .3gp clip found]"); return; }
     f = vm_file_open(g_vname, MODE_READ, 1);
     if (f < 0) { hist_add("\n[cannot open clip]"); return; }
     vm_file_getfilesize(f, &size);
@@ -331,6 +347,50 @@ static void voice_toggle(void) {
         hist_add("\n[cannot connect]");
         g_voice_mode = 0; g_busy = 0; voice_free();
     }
+}
+
+/* 1.5 s after the recorder is stopped the file is finished: send it */
+static void rec_upload_timer(VMINT tid) {
+    int i;
+    vm_delete_timer(tid); g_rec_timer = -1;
+    for (i = 0; i < MAX_APP_NAME_LEN && g_rec_wname[i]; i++) g_vname[i] = g_rec_wname[i];
+    g_vname[i] = 0;
+    voice_send_g_vname();
+    draw();
+}
+
+/* # or menu > Voice note.
+   1st press: try the real microphone; if the phone refuses, use the newest .3gp video.
+   2nd press (while recording): stop and send. */
+static void voice_toggle(void) {
+    short root[4];
+    vm_time_t best;
+    VMINT found = 0, drv;
+    char m[64];
+    if (g_busy) return;
+    commit_pending();
+    if (g_rec) {
+        g_rec = 0;
+        vm_record_stop();
+        hist_add("\n[recording stopped]");
+        g_rec_timer = vm_create_timer(1500, rec_upload_timer);
+        return;
+    }
+    if (mic_start()) {
+        g_rec = 1;
+        hist_add("\n[recording... press # to stop]");
+        return;
+    }
+    sprintf(m, "\n[mic refused ret=%d, using newest video]", (int)g_mic_ret);
+    hist_add(m);
+    drv = vm_get_system_driver();
+    if (drv < 0) { hist_add("\n[no phone drive]"); return; }
+    root[0] = (short)drv; root[1] = ':'; root[2] = '\\'; root[3] = 0;
+    best.year = best.mon = best.day = best.hour = best.min = best.sec = 0;
+    g_vname[0] = 0;
+    scan_dir(root, 0, &best, &found);
+    if (!found) { hist_add("\n[no .3gp clip found]"); return; }
+    voice_send_g_vname();
 }
 
 static void quit_app(void) {
