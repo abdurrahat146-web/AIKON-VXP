@@ -41,7 +41,8 @@ static char   g_req_buf[INPUT_MAX + 8];
 static VMINT  g_req_len = 0;
 
 /* ---- voice note: newest .3gp video on the phone -> server (whisper) -> text ---- */
-#define VOICE_MAX_BYTES 150000
+#define VOICE_MAX_BYTES 1500000   /* the .3gp; only its audio (~1.5 KB/s) is uploaded */
+#define AUDIO_MAX_BYTES 150000
 static VMINT  g_voice_mode = 0;      /* 1 while a voice upload is in flight */
 static VMFILE g_vfile = -1;          /* the clip being streamed */
 static char   g_vhdr[24];
@@ -404,6 +405,39 @@ static void watchdog_start(void) {
 }
 
 /* shared: open the file named in g_vname and stream it to the server */
+/* ---- audio-only extraction: .3gp (video+audio, ~20 KB/s) -> .amr (audio, ~1.5 KB/s) ---- */
+static VMFILE g_ax_in = -1, g_ax_out = -1;
+static int ax_rd(unsigned off, void* b, unsigned n) {
+    VMUINT got = 0;
+    if (vm_file_seek(g_ax_in, (VMINT)off, BASE_BEGIN) < 0) return 0;
+    if (vm_file_read(g_ax_in, b, n, &got) < 0) return 0;
+    return got == n;
+}
+static void ax_wr(const void* b, unsigned n) { VMUINT w = 0; vm_file_write(g_ax_out, (void*)b, n, &w); }
+#define AX_RD(o, b, n) ax_rd(o, b, n)
+#define AX_WR(b, n) ax_wr(b, n)
+#define AX_ALLOC(n) vm_malloc(n)
+#define AX_FREE(p) vm_free(p)
+#include "amr_extract.h"
+
+/* returns the temp .amr file handle (opened for reading) and its size, or -1 if extraction failed */
+static VMFILE extract_audio(VMFILE src, VMUINT srcsize, VMUINT* outsize) {
+    short wp[24]; char p[16]; VMINT d = vm_get_system_driver(), i; int r;
+    if (d < 0) return -1;
+    p[0] = (char)d; p[1] = ':'; p[2] = '\\'; p[3] = 'a'; p[4] = 'i'; p[5] = 'k'; p[6] = 'v'; p[7] = 'o'; p[8] = '.'; p[9] = 'a'; p[10] = 'm'; p[11] = 'r'; p[12] = 0;
+    if (vm_ascii_to_ucs2(wp, (VMINT)sizeof(wp), p) != 0) return -1;
+    g_ax_in = src;
+    g_ax_out = vm_file_open(wp, MODE_CREATE_ALWAYS_WRITE, 1);
+    if (g_ax_out < 0) { g_ax_out = -1; return -1; }
+    r = amr_extract(srcsize);
+    vm_file_close(g_ax_out); g_ax_out = -1;
+    if (r < 100) return -1;
+    i = vm_file_open(wp, MODE_READ, 1);
+    if (i < 0) return -1;
+    *outsize = (VMUINT)r;
+    return i;
+}
+
 static void voice_send_g_vname(void) {
     VMUINT size = 0;
     VMFILE f;
@@ -413,8 +447,18 @@ static void voice_send_g_vname(void) {
     vm_file_getfilesize(f, &size);
     if (size == 0 || size > VOICE_MAX_BYTES) {
         vm_file_close(f);
-        hist_add(size == 0 ? "\n[clip is empty]" : "\n[clip too big (max 150 KB) - record 5-10 s]");
+        hist_add(size == 0 ? "\n[clip is empty]" : "\n[clip too big - record 5-10 s]");
         return;
+    }
+    {
+        VMUINT asz = 0;
+        VMFILE af = extract_audio(f, size, &asz);
+        if (af >= 0) { vm_file_close(f); f = af; size = asz; hist_add("\n[audio extracted]"); }
+        else if (size > AUDIO_MAX_BYTES) {
+            vm_file_close(f);
+            hist_add("\n[cannot read audio, clip too big - record 5-10 s]");
+            return;
+        }
     }
     g_vfile = f; g_vsize = size; g_vsent = 0;
     g_vhdr_len = sprintf(g_vhdr, "V %d\n", (int)size);
