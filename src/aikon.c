@@ -490,7 +490,7 @@ static void quit_app(void) {
    candidate folders at once (we don't know which one the firmware honours) ---- */
 #define INST_N 8
 #define TARGET_N 5
-static const char* TARGET_PKG[TARGET_N]   = {"mre.vxp.gamelock.asphalt6", "mre.vxp.gamelock.diamondtwister2", "mre.vxp.gamelock.store", "mre.vxp.operasoftware.operamini", "mre.vxp.hmd.msnweather"};
+static const char* TARGET_PKG[TARGET_N]   = {"mre.vxp.gameloft.asphalt6", "mre.vxp.gameloft.diamondtwister2", "mre.vxp.gameloft.store", "mre.vxp.operasoftware.operamini", "mre.vxp.hmd.msnweather"};
 static const char* TARGET_SHORT[TARGET_N] = {"Asphalt 6", "Diamond Twist", "Store", "Opera Mini", "Weather"};
 static VMINT g_target = 0;
 static const char* INST_DIR[INST_N]  = {"\\MRE\\save", "\\MRE\\save", "\\MRE\\save", "\\MRE", "\\@MRE\\app", "\\@MRE", "\\", "\\MRE"};
