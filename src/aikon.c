@@ -15,7 +15,7 @@
 #include "vmmm.h"
 #include "vm4res.h"
 
-#define SERVER_HOST  "example.com"   /* EDIT: your server */
+#define SERVER_HOST  "example.com"
 #define SERVER_PORT  80
 #define SERVER_APN   VM_TCP_APN_CMNET
 
@@ -290,7 +290,7 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 5
+#define MENU_N 7
 static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0;
 
 static void setc(unsigned short c) {
@@ -486,12 +486,58 @@ static void quit_app(void) {
     vm_exit_app();
 }
 
+/* ---- install: copy this very app into MRE\ under a menu app's package name ---- */
+static VMINT inst_dest(short* wp, VMINT dirOnly) {
+    char p[64]; VMINT d = vm_get_system_driver(), i = 0;
+    const char* tail = dirOnly ? ":\\MRE" : ":\\MRE\\mre.vxp.hmd.msnweather";
+    if (d < 0) return 0;
+    p[0] = (char)d;
+    while (tail[i]) { p[i + 1] = tail[i]; i++; }
+    p[i + 1] = 0;
+    return vm_ascii_to_ucs2(wp, 128, p) == 0;
+}
+
+static void install_to_menu(void) {
+    short src[MAX_APP_NAME_LEN], dst[64], dir[64];
+    static char buf[2048];
+    VMFILE fi, fo; VMUINT n = 0, w = 0, tot = 0; char m[64];
+    g_menu = 0;
+    src[0] = 0;
+    if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[install: cannot find myself]"); return; }
+    if (!inst_dest(dst, 0) || !inst_dest(dir, 1)) { hist_add("\n[install: no drive]"); return; }
+    vm_file_mkdir(dir);
+    fi = vm_file_open(src, MODE_READ, 1);
+    if (fi < 0) { sprintf(m, "\n[install: read err %d]", (int)fi); hist_add(m); return; }
+    fo = vm_file_open(dst, MODE_CREATE_ALWAYS_WRITE, 1);
+    if (fo < 0) { vm_file_close(fi); sprintf(m, "\n[install: write err %d]", (int)fo); hist_add(m); return; }
+    for (;;) {
+        n = 0;
+        if (vm_file_read(fi, buf, sizeof(buf), &n) < 0 || n == 0) break;
+        w = 0;
+        if (vm_file_write(fo, buf, n, &w) < 0 || w != n) { tot = 0; break; }
+        tot += n;
+    }
+    vm_file_close(fi); vm_file_close(fo);
+    if (tot > 1000) { sprintf(m, "\n[added to menu: %d KB. Open Weather]", (int)(tot / 1024)); hist_add(m); }
+    else hist_add("\n[install failed]");
+}
+
+static void remove_from_menu(void) {
+    short dst[64]; char m[48]; VMINT r;
+    g_menu = 0;
+    if (!inst_dest(dst, 0)) { hist_add("\n[no drive]"); return; }
+    r = vm_file_delete(dst);
+    sprintf(m, "\n[remove: %d]", (int)r); hist_add(m);
+}
+
 static void menu_select(void) {
     switch (g_menu_sel) {
     case 0: g_menu = 0; voice_toggle(); break;
     case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
-    case 3: quit_app(); break;
+    case 3: install_to_menu(); break;
+    case 4: remove_from_menu(); break;
+    case 5: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -513,7 +559,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Add to menu", "Remove from menu", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
