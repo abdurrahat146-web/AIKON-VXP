@@ -75,7 +75,7 @@ func transcribe(audio []byte) (string, error) {
 
 func handle(c net.Conn) {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(2 * time.Minute))
+	c.SetDeadline(time.Now().Add(10 * time.Minute)) // phones on 2G upload at only ~2 KB/s
 	r := bufio.NewReaderSize(c, 4096)
 	line, err := r.ReadString('\n')
 	if err != nil {
@@ -90,7 +90,9 @@ func handle(c net.Conn) {
 			return
 		}
 		buf := make([]byte, n)
-		if _, err := io.ReadFull(r, buf); err != nil {
+		log.Printf("voice upload starting: %d bytes", n)
+		if got, err := io.ReadFull(r, buf); err != nil {
+			log.Printf("voice upload incomplete: %d/%d bytes: %v", got, n, err)
 			return
 		}
 		text, err := transcribe(buf)

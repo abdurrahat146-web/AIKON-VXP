@@ -41,7 +41,7 @@ static char   g_req_buf[INPUT_MAX + 8];
 static VMINT  g_req_len = 0;
 
 /* ---- voice note: newest .3gp video on the phone -> server (whisper) -> text ---- */
-#define VOICE_MAX_BYTES 300000
+#define VOICE_MAX_BYTES 150000
 static VMINT  g_voice_mode = 0;      /* 1 while a voice upload is in flight */
 static VMFILE g_vfile = -1;          /* the clip being streamed */
 static char   g_vhdr[24];
@@ -65,6 +65,10 @@ static void tcp_cb(VMINT handle, VMINT event);
 static void voice_toggle(void);
 static void voice_pump(VMINT handle);
 static void voice_done(void);
+static void cancel_all(const char* why);
+static void save_state(void);
+static void watchdog_start(void);
+static VMINT g_await_video = 0, g_last_prog = 0, g_wd_timer = -1;
 
 static void hist_add(const char* s) {
     while (*s) {
@@ -124,11 +128,12 @@ static void send_message(void) {
     n = 3 + g_in_len;
     g_in_len = 0; g_in[0] = 0;
     g_scroll = 0;
-    g_busy = 1;
+    g_busy = 1; g_last_prog = vm_get_tick_count();
     g_tcp = vm_tcp_connect(SERVER_HOST, SERVER_PORT, SERVER_APN, tcp_cb);
     if (g_tcp < 0) {
         hist_add("[cannot connect]"); g_busy = 0;
     } else {
+        watchdog_start();
         for (i = 0; i < n; i++) g_req_buf[i] = req[i];
         g_req_len = n;
     }
@@ -138,6 +143,7 @@ static void send_message(void) {
 static void tcp_cb(VMINT handle, VMINT event) {
     char buf[200];
     VMINT n;
+    g_last_prog = vm_get_tick_count();
     switch (event) {
     case VM_TCP_EVT_CONNECTED:
         if (g_voice_mode) voice_pump(handle);
@@ -178,6 +184,7 @@ static void tcp_cb(VMINT handle, VMINT event) {
     default:
         return;
     }
+    if (!g_busy) save_state();
     draw();
 }
 
@@ -322,6 +329,80 @@ static VMINT mic_start(void) {
     return 0;
 }
 
+/* ---- save / load: theme + chat survive leaving the app ---- */
+static VMINT save_path(short* wp) {
+    char p[24];
+    VMINT d = vm_get_system_driver();
+    if (d < 0) return 0;
+    p[0] = (char)d; p[1] = ':'; p[2] = '\\'; p[3] = 'a'; p[4] = 'i'; p[5] = 'k'; p[6] = 'o';
+    p[7] = 'n'; p[8] = '.'; p[9] = 's'; p[10] = 'a'; p[11] = 'v'; p[12] = 0;
+    return vm_ascii_to_ucs2(wp, 48, p) == 0;
+}
+
+static void save_state(void) {
+    short wp[24];
+    VMFILE f;
+    VMUINT wr = 0;
+    char head[2];
+    if (!save_path(wp)) return;
+    f = vm_file_open(wp, MODE_CREATE_ALWAYS_WRITE, 1);
+    if (f < 0) return;
+    head[0] = 'A'; head[1] = (char)('0' + (g_theme & 3));
+    vm_file_write(f, head, 2, &wr);
+    if (g_hist_len > 0) vm_file_write(f, g_hist, (VMUINT)g_hist_len, &wr);
+    vm_file_close(f);
+}
+
+static void load_state(void) {
+    short wp[24];
+    VMFILE f;
+    VMUINT n = 0, size = 0;
+    static char tmp[HIST_SIZE + 4];
+    if (!save_path(wp)) return;
+    f = vm_file_open(wp, MODE_READ, 1);
+    if (f < 0) return;
+    vm_file_getfilesize(f, &size);
+    if (size >= 2 && size <= sizeof(tmp) - 1) {
+        if (vm_file_read(f, tmp, size, &n) >= 0 && n >= 2 && tmp[0] == 'A') {
+            VMUINT i;
+            g_theme = (tmp[1] - '0') & 3;
+            g_hist_len = 0;
+            for (i = 2; i < n && g_hist_len < HIST_SIZE - 1; i++) g_hist[g_hist_len++] = tmp[i];
+            g_hist[g_hist_len] = 0;
+            g_reply_start = g_hist_len;
+        }
+    }
+    vm_file_close(f);
+}
+
+/* stop whatever is running (upload, wait for reply, recording) and free the screen */
+static void cancel_all(const char* why) {
+    if (g_rec) { vm_record_stop(); g_rec = 0; }
+    if (g_rec_timer != -1) { vm_delete_timer(g_rec_timer); g_rec_timer = -1; }
+    if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
+    voice_free();
+    g_voice_mode = 0; g_busy = 0; g_await_video = 0;
+    g_vtext_len = 0; g_vtext[0] = 0;
+    if (why && *why) hist_add(why);
+}
+
+/* if nothing arrives for 90 s the job is dropped, so the app can never stay stuck */
+static void watchdog_cb(VMINT tid) {
+    vm_delete_timer(tid); g_wd_timer = -1;
+    if (g_busy) {
+        if (vm_get_tick_count() - g_last_prog > 90000) {
+            cancel_all("\n[timed out - cancelled]");
+            save_state();
+        } else watchdog_start();
+    }
+    draw();
+}
+
+static void watchdog_start(void) {
+    if (g_wd_timer != -1) vm_delete_timer(g_wd_timer);
+    g_wd_timer = vm_create_timer(5000, watchdog_cb);
+}
+
 /* shared: open the file named in g_vname and stream it to the server */
 static void voice_send_g_vname(void) {
     VMUINT size = 0;
@@ -332,21 +413,21 @@ static void voice_send_g_vname(void) {
     vm_file_getfilesize(f, &size);
     if (size == 0 || size > VOICE_MAX_BYTES) {
         vm_file_close(f);
-        hist_add(size == 0 ? "\n[clip is empty]" : "\n[clip too big, max 300 KB]");
+        hist_add(size == 0 ? "\n[clip is empty]" : "\n[clip too big (max 150 KB) - record 5-10 s]");
         return;
     }
     g_vfile = f; g_vsize = size; g_vsent = 0;
     g_vhdr_len = sprintf(g_vhdr, "V %d\n", (int)size);
     g_vhdr_sent = 0; g_vchunk_len = g_vchunk_sent = 0;
     g_vtext_len = 0; g_vtext[0] = 0;
-    sprintf(m, "\n[sending clip %d KB]", (int)(size >> 10));
+    sprintf(m, "\n[sending %d KB, ~%d s]", (int)(size >> 10), (int)((size >> 11) + 3));
     hist_add(m);
-    g_voice_mode = 1; g_busy = 1;
+    g_voice_mode = 1; g_busy = 1; g_await_video = 0; g_last_prog = vm_get_tick_count();
     g_tcp = vm_tcp_connect(SERVER_HOST, SERVER_PORT, SERVER_APN, tcp_cb);
     if (g_tcp < 0) {
         hist_add("\n[cannot connect]");
         g_voice_mode = 0; g_busy = 0; voice_free();
-    }
+    } else watchdog_start();
 }
 
 /* 1.5 s after the recorder is stopped the file is finished: send it */
@@ -359,13 +440,26 @@ static void rec_upload_timer(VMINT tid) {
     draw();
 }
 
-/* # or menu > Voice note.
-   1st press: try the real microphone; if the phone refuses, use the newest .3gp video.
-   2nd press (while recording): stop and send. */
-static void voice_toggle(void) {
+/* newest .3gp on the phone drive -> server */
+static void voice_send_newest(void) {
     short root[4];
     vm_time_t best;
     VMINT found = 0, drv;
+    if (g_busy) return;
+    drv = vm_get_system_driver();
+    if (drv < 0) { hist_add("\n[no phone drive]"); return; }
+    root[0] = (short)drv; root[1] = ':'; root[2] = '\\'; root[3] = 0;
+    best.year = best.mon = best.day = best.hour = best.min = best.sec = 0;
+    g_vname[0] = 0;
+    scan_dir(root, 0, &best, &found);
+    if (!found) { hist_add("\n[no video found - record one first]"); return; }
+    voice_send_g_vname();
+}
+
+/* # or menu > Voice note.
+   1st press: try the real microphone; if the phone refuses, tell the user to record a video and press *.
+   2nd press (while recording): stop and send. */
+static void voice_toggle(void) {
     char m[64];
     if (g_busy) return;
     commit_pending();
@@ -381,19 +475,13 @@ static void voice_toggle(void) {
         hist_add("\n[recording... press # to stop]");
         return;
     }
-    sprintf(m, "\n[mic refused ret=%d, using newest video]", (int)g_mic_ret);
+    sprintf(m, "\n[mic refused (%d). Record a short video with the camera, then press * to send it]", (int)g_mic_ret);
     hist_add(m);
-    drv = vm_get_system_driver();
-    if (drv < 0) { hist_add("\n[no phone drive]"); return; }
-    root[0] = (short)drv; root[1] = ':'; root[2] = '\\'; root[3] = 0;
-    best.year = best.mon = best.day = best.hour = best.min = best.sec = 0;
-    g_vname[0] = 0;
-    scan_dir(root, 0, &best, &found);
-    if (!found) { hist_add("\n[no .3gp clip found]"); return; }
-    voice_send_g_vname();
+    g_await_video = 1;
 }
 
 static void quit_app(void) {
+    save_state();
     if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
     vm_exit_app();
 }
@@ -401,8 +489,8 @@ static void quit_app(void) {
 static void menu_select(void) {
     switch (g_menu_sel) {
     case 0: g_menu = 0; voice_toggle(); break;
-    case 1: g_theme = (g_theme + 1) & 3; break;
-    case 2: g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; hist_add("Chat cleared."); g_menu = 0; break;
+    case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
+    case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
     case 3: quit_app(); break;
     default: g_menu = 0; break;
     }
@@ -425,7 +513,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note (3gp)", 0, "Clear chat", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
@@ -497,9 +585,18 @@ static void draw(void) {
         line[k++] = '_';
         put(y, line, k);
     }
-    if (g_busy) put(h - lh * 2, g_voice_mode ? "transcribing..." : "waiting for reply...", g_voice_mode ? 15 : 20);
-    else put(h - lh * 2, g_upper ? "[ABC]  # = voice" : "[abc]  # = voice", 16);
-    put(h - lh, "Menu            Del", 20);
+    {
+        char st[40]; VMINT sl = 0;
+        if (g_busy) {
+            if (g_voice_mode && g_vsent < g_vsize) sprintf(st, "sending %d/%d KB", (int)(g_vsent >> 10), (int)(g_vsize >> 10));
+            else if (g_voice_mode) sprintf(st, "transcribing...");
+            else sprintf(st, "waiting for reply...");
+        } else if (g_await_video) sprintf(st, "* = send video");
+        else sprintf(st, g_upper ? "[ABC] #=voice" : "[abc] #=voice");
+        while (st[sl]) sl++;
+        put(h - lh * 2, st, sl);
+    }
+    put(h - lh, g_busy ? "Menu          Cancel" : "Menu            Del", 20);
     vm_graphic_flush_layer(layer_hdl, 1);
 }
 
@@ -519,6 +616,7 @@ void handle_sysevt(VMINT message, VMINT param) {
             vm_graphic_get_screen_width(), vm_graphic_get_screen_height(), -1);
         vm_graphic_set_clip(0, 0,
             vm_graphic_get_screen_width(), vm_graphic_get_screen_height());
+        if (message == VM_MSG_CREATE) load_state();
         if (message == VM_MSG_CREATE && g_hist_len == 0)
             hist_add("AIKON ready. Type and press OK.");
         break;
@@ -529,6 +627,7 @@ void handle_sysevt(VMINT message, VMINT param) {
         if (layer_hdl[0] != -1) { vm_graphic_delete_layer(layer_hdl[0]); layer_hdl[0] = -1; }
         break;
     case VM_MSG_QUIT:
+        save_state();
         commit_pending();
         voice_free();
         if (g_tcp != -1) { vm_tcp_close(g_tcp); g_tcp = -1; }
@@ -555,12 +654,16 @@ void handle_keyevt(VMINT event, VMINT keycode) {
     } else if (keycode == VM_KEY_RIGHT || keycode == VM_KEY_POUND) {
         voice_toggle();
     } else if (keycode == VM_KEY_STAR) {
-        g_upper = !g_upper; commit_pending();
+        if (g_await_video) voice_send_newest();
+        else { g_upper = !g_upper; commit_pending(); }
     } else if (keycode == VM_KEY_OK) {
         send_message();
     } else if (keycode == VM_KEY_LEFT_SOFTKEY) {
         commit_pending(); g_menu = 1; g_menu_sel = 0;
-    } else if (keycode == VM_KEY_RIGHT_SOFTKEY || keycode == VM_KEY_CLEAR) {
+    } else if (keycode == VM_KEY_RIGHT_SOFTKEY && g_busy) {
+        cancel_all("\n[cancelled]");
+        save_state();
+    } else if (keycode == VM_KEY_RIGHT_SOFTKEY || keycode == VM_KEY_CLEAR || keycode == VM_KEY_LEFT) {
         commit_pending();
         if (g_in_len > 0) g_in[--g_in_len] = 0;
     } else if (keycode == VM_KEY_UP) {
