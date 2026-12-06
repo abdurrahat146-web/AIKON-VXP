@@ -290,7 +290,7 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 9
+#define MENU_N 8
 static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0;
 
 static void setc(unsigned short c) {
@@ -488,14 +488,14 @@ static void quit_app(void) {
 
 /* ---- install: copy this app under the Weather menu app's package name, in several
    candidate folders at once (we don't know which one the firmware honours) ---- */
-#define INST_N 8
+#define INST_N 3
 #define TARGET_N 5
 static const char* TARGET_PKG[TARGET_N]   = {"mre.vxp.gameloft.asphalt6", "mre.vxp.gameloft.diamondtwister2", "mre.vxp.gameloft.store", "mre.vxp.operasoftware.operamini", "mre.vxp.hmd.msnweather"};
 static const char* TARGET_SHORT[TARGET_N] = {"Asphalt 6", "Diamond Twist", "Store", "Opera Mini", "Weather"};
 static VMINT g_target = 0;
-static const char* INST_DIR[INST_N]  = {"\\MRE\\save", "\\MRE\\save", "\\MRE\\save", "\\MRE", "\\@MRE\\app", "\\@MRE", "\\", "\\MRE"};
+static const char* INST_DIR[INST_N]  = {"\MRE\save", "\MRE\save", "\MRE\save"};
 /* kind: 0 = package name, 1 = package name + ".vxp", 2 = AIKON.vxp */
-static const char INST_KIND[INST_N]  = {0, 1, 2, 0, 0, 0, 0, 1};
+static const char INST_KIND[INST_N]  = {0, 1, 2};
 
 static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly, VMINT tg) {
     char p[96]; VMINT d = vm_get_system_driver(), i = 0, j;
@@ -524,7 +524,6 @@ static void install_to_menu(void) {
     for (k = 0; k < INST_N; k++) {
         VMFILE fi, fo; VMUINT n, w, tot = 0;
         if (!inst_path(dst, k, 0, g_target) || !inst_path(dir, k, 1, g_target)) continue;
-        vm_file_mkdir(dir);
         fi = vm_file_open(src, MODE_READ, 1);
         if (fi < 0) continue;
         fo = vm_file_open(dst, MODE_CREATE_ALWAYS_WRITE, 1);
@@ -543,32 +542,6 @@ static void install_to_menu(void) {
     hist_add(m);
 }
 
-static void force_into_rom(void) {
-    short src[MAX_APP_NAME_LEN], dst[96];
-    static char buf[2048];
-    char p[96], m[80]; VMINT i = 0, j; VMFILE fi, fo; VMUINT n, w, tot = 0;
-    g_menu = 0;
-    src[0] = 0;
-    if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[rom: cannot find myself]"); return; }
-    p[i++] = 'Z'; p[i++] = ':'; p[i++] = '\\'; p[i++] = '@'; p[i++] = 'M'; p[i++] = 'R'; p[i++] = 'E'; p[i++] = '\\'; p[i++] = 'a'; p[i++] = 'p'; p[i++] = 'p'; p[i++] = '\\';
-    for (j = 0; TARGET_PKG[g_target][j]; j++) p[i++] = TARGET_PKG[g_target][j];
-    p[i] = 0;
-    if (vm_ascii_to_ucs2(dst, 192, p) != 0) { hist_add("\n[rom: bad path]"); return; }
-    fi = vm_file_open(src, MODE_READ, 1);
-    if (fi < 0) { hist_add("\n[rom: read err]"); return; }
-    fo = vm_file_open(dst, MODE_CREATE_ALWAYS_WRITE, 1);
-    if (fo < 0) { vm_file_close(fi); sprintf(m, "\n[ROM refused: err %d. Locked]", (int)fo); hist_add(m); return; }
-    for (;;) {
-        n = 0;
-        if (vm_file_read(fi, buf, sizeof(buf), &n) < 0 || n == 0) break;
-        w = 0;
-        if (vm_file_write(fo, buf, n, &w) < 0 || w != n) break;
-        tot += n;
-    }
-    vm_file_close(fi); vm_file_close(fo);
-    sprintf(m, "\n[ROM written: %d KB. Open %s]", (int)(tot / 1024), TARGET_SHORT[g_target]); hist_add(m);
-}
-
 static void remove_from_menu(void) {
     short dst[96]; char m[48]; VMINT k, t, c = 0;
     g_menu = 0;
@@ -585,9 +558,8 @@ static void menu_select(void) {
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
     case 3: g_target = (g_target + 1) % TARGET_N; break;
     case 4: install_to_menu(); break;
-    case 5: force_into_rom(); break;
-    case 6: remove_from_menu(); break;
-    case 7: quit_app(); break;
+    case 5: remove_from_menu(); break;
+    case 6: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -609,7 +581,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", 0, "Add to menu", "Force into ROM", "Remove from menu", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", 0, "Add to menu", "Remove from menu", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
