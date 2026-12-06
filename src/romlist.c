@@ -17,7 +17,7 @@
 
 VMINT layer_hdl[1];
 
-typedef struct { short path[48]; char label[30]; } entry_t;
+typedef struct { short path[80]; char label[84]; } entry_t;
 static entry_t g_e[MAX_E];
 static VMINT g_n = 0, g_sel = 0, g_top = 0;
 static char g_head[48] = "scanning...";
@@ -42,10 +42,10 @@ static void setc(unsigned short c) {
 }
 
 static void put(VMINT y, const char* s) {
-    short wide[64];
-    char tmp[64];
+    short wide[96];
+    char tmp[96];
     VMINT i = 0;
-    while (s[i] && i < 40) { tmp[i] = s[i]; i++; }
+    while (s[i] && i < 90) { tmp[i] = s[i]; i++; }
     tmp[i] = 0;
     if (vm_ascii_to_ucs2(wide, (VMINT)sizeof(wide), tmp) == 0 && i > 0)
         vm_graphic_textout_to_layer(layer_hdl[0], 2, y, wide, i);
@@ -53,11 +53,11 @@ static void put(VMINT y, const char* s) {
 
 /* scan one root (ASCII text like "Z:\" or "\MRE\") */
 static void scan_root(const char* root) {
-    short pat[48];
-    short base[48];
-    char tmp[48];
+    short pat[80];
+    short base[80];
+    char tmp[80];
     VMINT i, bl, h;
-    for (i = 0; root[i] && i < 40; i++) tmp[i] = root[i];
+    for (i = 0; root[i] && i < 60; i++) tmp[i] = root[i];
     tmp[i] = 0;
     if (vm_ascii_to_ucs2(base, (VMINT)sizeof(base), tmp) != 0) return;
     bl = wl(base);
@@ -81,16 +81,16 @@ static void scan_root(const char* root) {
         }
         if (g_n >= MAX_E) break;
         g_total++;
-        if (bl + nl >= 47) continue;
+        if (bl + nl >= 79) continue;
         for (k = 0; k < bl; k++) g_e[g_n].path[k] = base[k];
         for (k = 0; k < nl; k++) g_e[g_n].path[bl + k] = g_fi.filefullname[k];
         g_e[g_n].path[bl + nl] = 0;
         {
             VMINT p = 0;
-            for (k = 0; k < bl && p < 28; k++) g_e[g_n].label[p++] = (char)(base[k] < 128 ? base[k] : '?');
-            if (isdir && p < 28) g_e[g_n].label[p++] = '[';
-            for (k = 0; k < nl && p < 28; k++) g_e[g_n].label[p++] = (char)(g_fi.filefullname[k] < 128 ? g_fi.filefullname[k] : '?');
-            if (isdir && p < 28) g_e[g_n].label[p++] = ']';
+            for (k = 0; k < bl && p < 82; k++) g_e[g_n].label[p++] = (char)(base[k] < 128 ? base[k] : '?');
+            if (isdir && p < 82) g_e[g_n].label[p++] = '[';
+            for (k = 0; k < nl && p < 82; k++) g_e[g_n].label[p++] = (char)(g_fi.filefullname[k] < 128 ? g_fi.filefullname[k] : '?');
+            if (isdir && p < 82) g_e[g_n].label[p++] = ']';
             g_e[g_n].label[p] = 0;
         }
         g_app[g_n] = 0;
@@ -160,16 +160,34 @@ static void draw(void) {
     vm_graphic_fill_rect_ex(layer_hdl[0], 0, 0, w, h);
     setc(0x0000);
     put(2, g_head);
-    rows = (h - lh * 3) / lh;
+    rows = (h - lh * 6) / lh;
+    if (rows < 3) rows = 3;
     if (g_sel < g_top) g_top = g_sel;
     if (g_sel >= g_top + rows) g_top = g_sel - rows + 1;
     y = 2 + lh;
     for (i = g_top; i < g_n && i < g_top + rows; i++, y += lh) {
-        char line[40];
-        sprintf(line, "%s%s%s", i == g_sel ? ">" : " ", g_tried[i] ? "*" : " ", g_e[i].label);
+        char line[96];
+        const char* nm = g_e[i].label;
+        VMINT k, L = 0;
+        for (k = 0; nm[k]; k++) if (nm[k] == '\\') L = k + 1;
+        sprintf(line, "%s%s%s", i == g_sel ? ">" : " ", g_tried[i] ? "*" : " ", nm + L);
         put(y, line);
     }
-    put(h - lh, "Names only. Up/Down");
+    /* full path of the highlighted entry, wrapped over 3 lines */
+    if (g_n > 0) {
+        const char* f = g_e[g_sel].label;
+        VMINT cpl = w / 9, pos = 0, row;
+        char seg[48];
+        if (cpl < 10) cpl = 10;
+        if (cpl > 40) cpl = 40;
+        for (row = 0; row < 3 && f[pos]; row++) {
+            VMINT q = 0;
+            while (f[pos] && q < cpl) seg[q++] = f[pos++];
+            seg[q] = 0;
+            put(h - lh * (5 - row), seg);
+        }
+    }
+    put(h - lh, "Up/Down to read");
     vm_graphic_flush_layer(layer_hdl, 1);
 }
 
