@@ -558,35 +558,39 @@ static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly, VMINT tg) {
     return vm_ascii_to_ucs2(wp, 192, p) == 0;
 }
 
+static void appmgr_status(void) {
+    short src[MAX_APP_NAME_LEN]; vm_install_id id; VMUINT num = 0; char m[80]; VMINT r;
+    g_menu = 0;
+    src[0] = 0;
+    if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[status: cannot find myself]"); return; }
+    id[0] = 0;
+    r = vm_appmgr_is_installed(src, id);
+    vm_appmgr_get_installed_list(VM_APPMGR_MRE_ALL_FLAG, 0, &num);
+    sprintf(m, "\n[installed: %s. apps registered: %d]", r ? "YES" : "no", (int)num);
+    hist_add(m);
+}
+
+/* the phone's own app manager: official install, undone by Remove */
 static void install_to_menu(void) {
-    short src[MAX_APP_NAME_LEN], dst[96], dir[96];
-    static char buf[2048];
-    VMINT k, ok = 0; char m[80];
+    short src[MAX_APP_NAME_LEN]; vm_install_id id; char m[80]; VMINT r;
     g_menu = 0;
     src[0] = 0;
     if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[install: cannot find myself]"); return; }
-    for (k = 0; k < INST_N; k++) {
-        VMFILE fi, fo; VMUINT n, w, tot = 0;
-        if (!inst_path(dst, k, 0, g_target) || !inst_path(dir, k, 1, g_target)) continue;
-        fi = vm_file_open(src, MODE_READ, 1);
-        if (fi < 0) continue;
-        fo = vm_file_open(dst, MODE_CREATE_ALWAYS_WRITE, 1);
-        if (fo < 0) { vm_file_close(fi); continue; }
-        for (;;) {
-            n = 0;
-            if (vm_file_read(fi, buf, sizeof(buf), &n) < 0 || n == 0) break;
-            w = 0;
-            if (vm_file_write(fo, buf, n, &w) < 0 || w != n) { tot = 0; break; }
-            tot += n;
-        }
-        vm_file_close(fi); vm_file_close(fo);
-        if (tot > 1000) ok |= (1 << k);
-    }
-    sprintf(m, "\n[copies made: %d of %d. Open the %s icon]", (int)(ok ? ((ok & 1) + ((ok >> 1) & 1) + ((ok >> 2) & 1) + ((ok >> 3) & 1) + ((ok >> 4) & 1) + ((ok >> 5) & 1) + ((ok >> 6) & 1)) : 0), INST_N, TARGET_SHORT[g_target]);
+    id[0] = 0;
+    r = vm_appmgr_install(src, 0, id);
+    sprintf(m, "\n[install result: %d %s]", (int)r, r == 0 ? "(OK - look in the app list)" : "(failed)");
     hist_add(m);
 }
 
 static void remove_from_menu(void) {
+    {
+        short src[MAX_APP_NAME_LEN]; vm_install_id id;
+        src[0] = 0; id[0] = 0;
+        if (vm_get_exec_filename(src) == 0 && src[0] && vm_appmgr_is_installed(src, id)) {
+            VMINT r = vm_appmgr_uninstall(id);
+            hist_add(r == 0 ? "\n[uninstalled]" : "\n[uninstall failed]");
+        }
+    }
     short dst[96]; char m[48]; VMINT k, t, c = 0;
     g_menu = 0;
     for (t = 0; t < TARGET_N; t++)
@@ -600,7 +604,7 @@ static void menu_select(void) {
     case 0: g_menu = 0; voice_toggle(); break;
     case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
-    case 3: g_target = (g_target + 1) % TARGET_N; break;
+    case 3: appmgr_status(); break;
     case 4: install_to_menu(); break;
     case 5: remove_from_menu(); break;
     case 6: quit_app(); break;
@@ -625,14 +629,14 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", 0, "Add to menu", "Remove from menu", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Check install", "Install app", "Uninstall app", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
     for (i = 0; i < MENU_N; i++, y += lh + 4) {
         char line[40];
         if (i == 1) sprintf(line, "Theme: %s", t->name);
-        else if (i == 3) sprintf(line, "Replace: %s", TARGET_SHORT[g_target]);
+
         else sprintf(line, "%s", labels[i]);
         if (i == g_menu_sel) {
             setc(t->acc);
