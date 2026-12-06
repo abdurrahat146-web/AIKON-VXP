@@ -558,16 +558,37 @@ static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly, VMINT tg) {
     return vm_ascii_to_ucs2(wp, 192, p) == 0;
 }
 
+static void u2a(char* dst, int n, const unsigned short* w) {
+    int i = 0;
+    while (w[i] && i < n - 1) { dst[i] = (char)(w[i] < 128 ? w[i] : '?'); i++; }
+    dst[i] = 0;
+}
+
+/* show my own path, whether I'm registered, and how the phone registered its other apps */
 static void appmgr_status(void) {
-    short src[MAX_APP_NAME_LEN]; vm_install_id id; VMUINT num = 0; char m[80]; VMINT r;
+    short src[MAX_APP_NAME_LEN]; vm_install_id id; VMUINT num = 0, i; char m[120], t[64]; VMINT r;
+    static vm_install_id ids[10];
+    static vm_install_info inf;
     g_menu = 0;
     src[0] = 0;
     if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[status: cannot find myself]"); return; }
+    u2a(t, sizeof(t), (const unsigned short*)src);
+    sprintf(m, "\n[me: %s]", t); hist_add(m);
     id[0] = 0;
     r = vm_appmgr_is_installed(src, id);
     vm_appmgr_get_installed_list(VM_APPMGR_MRE_ALL_FLAG, 0, &num);
-    sprintf(m, "\n[installed: %s. apps registered: %d]", r ? "YES" : "no", (int)num);
+    sprintf(m, "\n[installed: %s. registered apps: %d]", r ? "YES" : "no", (int)num);
     hist_add(m);
+    if (num > 10) num = 10;
+    if (num > 0 && vm_appmgr_get_installed_list(VM_APPMGR_MRE_ALL_FLAG, ids, &num) == 0) {
+        if (num > 10) num = 10;
+        for (i = 0; i < num; i++) {
+            if (vm_appmgr_get_install_info(ids[i], &inf) != 0) continue;
+            u2a(t, sizeof(t), (const unsigned short*)inf.app_path);
+            sprintf(m, "\n#%d type %d pos %d %s", (int)i, (int)inf.install_type, (int)inf.store_pos, t);
+            hist_add(m);
+        }
+    }
 }
 
 /* the phone's own app manager: official install, undone by Remove */
