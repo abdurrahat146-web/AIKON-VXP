@@ -486,48 +486,60 @@ static void quit_app(void) {
     vm_exit_app();
 }
 
-/* ---- install: copy this very app into MRE\ under a menu app's package name ---- */
-static VMINT inst_dest(short* wp, VMINT dirOnly) {
-    char p[64]; VMINT d = vm_get_system_driver(), i = 0;
-    const char* tail = dirOnly ? ":\\MRE" : ":\\MRE\\mre.vxp.hmd.msnweather";
+/* ---- install: copy this app under the Weather menu app's package name, in several
+   candidate folders at once (we don't know which one the firmware honours) ---- */
+#define INST_N 7
+static const char* INST_DIR[INST_N]  = {"\\@MRE\\app", "\\@MRE", "\\MRE", "\\", "\\@MRE\\app", "\\MRE", "\\@user"};
+static const char* INST_NAME[INST_N] = {"mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather.vxp", "mre.vxp.hmd.msnweather.vxp", "mre.vxp.hmd.msnweather"};
+
+static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly) {
+    char p[96]; VMINT d = vm_get_system_driver(), i = 0, j;
     if (d < 0) return 0;
-    p[0] = (char)d;
-    while (tail[i]) { p[i + 1] = tail[i]; i++; }
-    p[i + 1] = 0;
-    return vm_ascii_to_ucs2(wp, 128, p) == 0;
+    p[i++] = (char)d; p[i++] = ':';
+    for (j = 0; INST_DIR[k][j]; j++) p[i++] = INST_DIR[k][j];
+    if (!dirOnly) {
+        if (p[i - 1] != '\\') p[i++] = '\\';
+        for (j = 0; INST_NAME[k][j]; j++) p[i++] = INST_NAME[k][j];
+    }
+    p[i] = 0;
+    return vm_ascii_to_ucs2(wp, 192, p) == 0;
 }
 
 static void install_to_menu(void) {
-    short src[MAX_APP_NAME_LEN], dst[64], dir[64];
+    short src[MAX_APP_NAME_LEN], dst[96], dir[96];
     static char buf[2048];
-    VMFILE fi, fo; VMUINT n = 0, w = 0, tot = 0; char m[64];
+    VMINT k, ok = 0; char m[64];
     g_menu = 0;
     src[0] = 0;
     if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[install: cannot find myself]"); return; }
-    if (!inst_dest(dst, 0) || !inst_dest(dir, 1)) { hist_add("\n[install: no drive]"); return; }
-    vm_file_mkdir(dir);
-    fi = vm_file_open(src, MODE_READ, 1);
-    if (fi < 0) { sprintf(m, "\n[install: read err %d]", (int)fi); hist_add(m); return; }
-    fo = vm_file_open(dst, MODE_CREATE_ALWAYS_WRITE, 1);
-    if (fo < 0) { vm_file_close(fi); sprintf(m, "\n[install: write err %d]", (int)fo); hist_add(m); return; }
-    for (;;) {
-        n = 0;
-        if (vm_file_read(fi, buf, sizeof(buf), &n) < 0 || n == 0) break;
-        w = 0;
-        if (vm_file_write(fo, buf, n, &w) < 0 || w != n) { tot = 0; break; }
-        tot += n;
+    for (k = 0; k < INST_N; k++) {
+        VMFILE fi, fo; VMUINT n, w, tot = 0;
+        if (!inst_path(dst, k, 0) || !inst_path(dir, k, 1)) continue;
+        vm_file_mkdir(dir);
+        fi = vm_file_open(src, MODE_READ, 1);
+        if (fi < 0) continue;
+        fo = vm_file_open(dst, MODE_CREATE_ALWAYS_WRITE, 1);
+        if (fo < 0) { vm_file_close(fi); continue; }
+        for (;;) {
+            n = 0;
+            if (vm_file_read(fi, buf, sizeof(buf), &n) < 0 || n == 0) break;
+            w = 0;
+            if (vm_file_write(fo, buf, n, &w) < 0 || w != n) { tot = 0; break; }
+            tot += n;
+        }
+        vm_file_close(fi); vm_file_close(fo);
+        if (tot > 1000) ok |= (1 << k);
     }
-    vm_file_close(fi); vm_file_close(fo);
-    if (tot > 1000) { sprintf(m, "\n[added to menu: %d KB. Open Weather]", (int)(tot / 1024)); hist_add(m); }
-    else hist_add("\n[install failed]");
+    sprintf(m, "\n[copies made: %d of %d. Open Weather]", (int)(ok ? ((ok & 1) + ((ok >> 1) & 1) + ((ok >> 2) & 1) + ((ok >> 3) & 1) + ((ok >> 4) & 1) + ((ok >> 5) & 1) + ((ok >> 6) & 1)) : 0), INST_N);
+    hist_add(m);
 }
 
 static void remove_from_menu(void) {
-    short dst[64]; char m[48]; VMINT r;
+    short dst[96]; char m[48]; VMINT k, c = 0;
     g_menu = 0;
-    if (!inst_dest(dst, 0)) { hist_add("\n[no drive]"); return; }
-    r = vm_file_delete(dst);
-    sprintf(m, "\n[remove: %d]", (int)r); hist_add(m);
+    for (k = 0; k < INST_N; k++)
+        if (inst_path(dst, k, 0) && vm_file_delete(dst) == 0) c++;
+    sprintf(m, "\n[removed %d copies]", (int)c); hist_add(m);
 }
 
 static void menu_select(void) {
