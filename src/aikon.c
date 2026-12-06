@@ -488,9 +488,9 @@ static void quit_app(void) {
 
 /* ---- install: copy this app under the Weather menu app's package name, in several
    candidate folders at once (we don't know which one the firmware honours) ---- */
-#define INST_N 7
-static const char* INST_DIR[INST_N]  = {"\\@MRE\\app", "\\@MRE", "\\MRE", "\\", "\\@MRE\\app", "\\MRE", "\\@user"};
-static const char* INST_NAME[INST_N] = {"mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather.vxp", "mre.vxp.hmd.msnweather.vxp", "mre.vxp.hmd.msnweather"};
+#define INST_N 8
+static const char* INST_DIR[INST_N]  = {"\\MRE\\save", "\\MRE\\save", "\\MRE\\save", "\\MRE", "\\@MRE\\app", "\\@MRE", "\\", "\\MRE"};
+static const char* INST_NAME[INST_N] = {"mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather.vxp", "AIKON.vxp", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather.vxp"};
 
 static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly) {
     char p[96]; VMINT d = vm_get_system_driver(), i = 0, j;
