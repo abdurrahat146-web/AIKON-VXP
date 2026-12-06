@@ -131,10 +131,10 @@ static void load_tried(void) {
 }
 
 static void scan_all(void) {
-    static const char* roots[] = {"Z:\\", "Y:\\", "X:\\", "\\", "C:\\MRE\\", "D:\\MRE\\", "E:\\MRE\\", "C:\\"};
+    static const char* roots[] = {"Z:\\@MRE\\", "Z:\\@user\\", "Z:\\@mma\\", "Z:\\@wap\\", "C:\\MRE\\", "C:\\MRE\\save\\", "C:\\MRE\\download\\", "C:\\@gameloft\\", "C:\\@gldata\\", "C:\\aikon\\", "C:\\rec\\"};
     VMINT i;
     g_n = 0; g_total = 0;
-    for (i = 0; i < 8; i++) scan_root(roots[i]);
+    for (i = 0; i < 11; i++) scan_root(roots[i]);
     load_tried();
     sprintf(g_head, "%d files (read-only list)", (int)g_n);
 }
