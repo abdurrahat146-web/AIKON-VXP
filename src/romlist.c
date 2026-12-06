@@ -131,7 +131,7 @@ static void load_tried(void) {
 }
 
 static void scan_all(void) {
-    static const char* roots[] = {"Z:\\@MRE\\", "Z:\\@user\\", "Z:\\@mma\\", "Z:\\@wap\\", "C:\\MRE\\", "C:\\MRE\\save\\", "C:\\MRE\\download\\", "C:\\@gameloft\\", "C:\\@gldata\\", "C:\\aikon\\", "C:\\rec\\"};
+    static const char* roots[] = {"Z:\\@MRE\\app\\", "Z:\\@MRE\\launcher\\", "Z:\\@MRE\\widget\\", "Z:\\@MRE\\others\\", "Z:\\@MRE\\map\\", "Z:\\@MRE\\wallpaper\\", "Z:\\@MRE\\scrlock\\", "Z:\\@user\\", "C:\\@MRE\\", "C:\\@MRE\\app\\", "C:\\MRE\\"};
     VMINT i;
     g_n = 0; g_total = 0;
     for (i = 0; i < 11; i++) scan_root(roots[i]);
