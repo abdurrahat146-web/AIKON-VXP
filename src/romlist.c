@@ -21,6 +21,8 @@ typedef struct { short path[48]; char label[30]; } entry_t;
 static entry_t g_e[MAX_E];
 static VMINT g_n = 0, g_sel = 0, g_top = 0;
 static char g_head[48] = "scanning...";
+static char g_tried[MAX_E];
+static VMINT g_total = 0;
 static vm_fileinfo_ext g_fi;
 
 void handle_sysevt(VMINT message, VMINT param);
@@ -65,7 +67,14 @@ static void scan_root(const char* root) {
     do {
         VMINT nl = wl(g_fi.filefullname), k, isdir = (g_fi.attributes & VM_FS_ATTR_DIR) ? 1 : 0;
         if (g_n >= MAX_E) break;
-        if (isdir && g_fi.filefullname[0] == '.') continue;
+        g_total++;
+        if (isdir) continue;
+        if (nl < 5) continue;
+        {
+            short a = g_fi.filefullname[nl - 3] | 32, b = g_fi.filefullname[nl - 2] | 32, c = g_fi.filefullname[nl - 1] | 32;
+            VMINT ok = (a == 'r' && b == 'o' && c == 'm') || (a == 'v' && b == 'x' && c == 'p');
+            if (g_fi.filefullname[nl - 4] != '.' || !ok) continue;
+        }
         if (bl + nl >= 47) continue;
         for (k = 0; k < bl; k++) g_e[g_n].path[k] = base[k];
         for (k = 0; k < nl; k++) g_e[g_n].path[bl + k] = g_fi.filefullname[k];
@@ -83,18 +92,48 @@ static void scan_root(const char* root) {
     vm_find_close(h);
 }
 
+static VMINT tried_path(short* wp) {
+    VMINT d = vm_get_system_driver();
+    char p[20];
+    if (d < 0) return 0;
+    p[0] = (char)d; p[1] = ':'; p[2] = '\\'; p[3] = 'r'; p[4] = 'o'; p[5] = 'm'; p[6] = 't'; p[7] = '.'; p[8] = 'd'; p[9] = 'a'; p[10] = 't'; p[11] = 0;
+    return vm_ascii_to_ucs2(wp, 40, p) == 0;
+}
+
+static void save_tried(void) {
+    short wp[20]; VMFILE f; VMUINT wr = 0;
+    if (!tried_path(wp)) return;
+    f = vm_file_open(wp, MODE_CREATE_ALWAYS_WRITE, 1);
+    if (f < 0) return;
+    vm_file_write(f, g_tried, MAX_E, &wr);
+    vm_file_close(f);
+}
+
+static void load_tried(void) {
+    short wp[20]; VMFILE f; VMUINT n = 0; VMINT i;
+    for (i = 0; i < MAX_E; i++) g_tried[i] = 0;
+    if (!tried_path(wp)) return;
+    f = vm_file_open(wp, MODE_READ, 1);
+    if (f < 0) return;
+    vm_file_read(f, g_tried, MAX_E, &n);
+    vm_file_close(f);
+}
+
 static void scan_all(void) {
     static const char* roots[] = {"Z:\\", "Y:\\", "X:\\", "\\", "C:\\MRE\\", "D:\\MRE\\", "E:\\MRE\\", "C:\\"};
     VMINT i;
-    g_n = 0;
+    g_n = 0; g_total = 0;
     for (i = 0; i < 8; i++) scan_root(roots[i]);
-    sprintf(g_head, "ROM/MRE files: %d", (int)g_n);
+    load_tried();
+    sprintf(g_head, "apps %d of %d files", (int)g_n, (int)g_total);
 }
 
 static void launch_cb(VMINT tid) { vm_delete_timer_ex(tid); vm_exit_app(); }
 
 static void launch(void) {
     if (g_n == 0) return;
+    g_tried[g_sel] = 1;
+    save_tried();
     vm_pmng_set_bg();
     vm_start_app(g_e[g_sel].path, 0, 0);
     vm_create_timer_ex(10, launch_cb);
@@ -116,10 +155,10 @@ static void draw(void) {
     y = 2 + lh;
     for (i = g_top; i < g_n && i < g_top + rows; i++, y += lh) {
         char line[40];
-        sprintf(line, "%s%s", i == g_sel ? ">" : " ", g_e[i].label);
+        sprintf(line, "%s%s%s", i == g_sel ? ">" : " ", g_tried[i] ? "*" : " ", g_e[i].label);
         put(y, line);
     }
-    put(h - lh, "OK=launch  Back=exit");
+    put(h - lh, "* = tried. OK=launch");
     vm_graphic_flush_layer(layer_hdl, 1);
 }
 
