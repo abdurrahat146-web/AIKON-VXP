@@ -290,7 +290,7 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 7
+#define MENU_N 8
 static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0;
 
 static void setc(unsigned short c) {
@@ -489,17 +489,26 @@ static void quit_app(void) {
 /* ---- install: copy this app under the Weather menu app's package name, in several
    candidate folders at once (we don't know which one the firmware honours) ---- */
 #define INST_N 8
+#define TARGET_N 5
+static const char* TARGET_PKG[TARGET_N]   = {"mre.vxp.gamelock.asphalt6", "mre.vxp.gamelock.diamondtwister2", "mre.vxp.gamelock.store", "mre.vxp.operasoftware.operamini", "mre.vxp.hmd.msnweather"};
+static const char* TARGET_SHORT[TARGET_N] = {"Asphalt 6", "Diamond Twist", "Store", "Opera Mini", "Weather"};
+static VMINT g_target = 0;
 static const char* INST_DIR[INST_N]  = {"\\MRE\\save", "\\MRE\\save", "\\MRE\\save", "\\MRE", "\\@MRE\\app", "\\@MRE", "\\", "\\MRE"};
-static const char* INST_NAME[INST_N] = {"mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather.vxp", "AIKON.vxp", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather", "mre.vxp.hmd.msnweather.vxp"};
+/* kind: 0 = package name, 1 = package name + ".vxp", 2 = AIKON.vxp */
+static const char INST_KIND[INST_N]  = {0, 1, 2, 0, 0, 0, 0, 1};
 
-static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly) {
+static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly, VMINT tg) {
     char p[96]; VMINT d = vm_get_system_driver(), i = 0, j;
     if (d < 0) return 0;
     p[i++] = (char)d; p[i++] = ':';
     for (j = 0; INST_DIR[k][j]; j++) p[i++] = INST_DIR[k][j];
     if (!dirOnly) {
         if (p[i - 1] != '\\') p[i++] = '\\';
-        for (j = 0; INST_NAME[k][j]; j++) p[i++] = INST_NAME[k][j];
+        if (INST_KIND[k] == 2) { const char* a = "AIKON.vxp"; for (j = 0; a[j]; j++) p[i++] = a[j]; }
+        else {
+            for (j = 0; TARGET_PKG[tg][j]; j++) p[i++] = TARGET_PKG[tg][j];
+            if (INST_KIND[k] == 1) { const char* a = ".vxp"; for (j = 0; a[j]; j++) p[i++] = a[j]; }
+        }
     }
     p[i] = 0;
     return vm_ascii_to_ucs2(wp, 192, p) == 0;
@@ -508,13 +517,13 @@ static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly) {
 static void install_to_menu(void) {
     short src[MAX_APP_NAME_LEN], dst[96], dir[96];
     static char buf[2048];
-    VMINT k, ok = 0; char m[64];
+    VMINT k, ok = 0; char m[80];
     g_menu = 0;
     src[0] = 0;
     if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[install: cannot find myself]"); return; }
     for (k = 0; k < INST_N; k++) {
         VMFILE fi, fo; VMUINT n, w, tot = 0;
-        if (!inst_path(dst, k, 0) || !inst_path(dir, k, 1)) continue;
+        if (!inst_path(dst, k, 0, g_target) || !inst_path(dir, k, 1, g_target)) continue;
         vm_file_mkdir(dir);
         fi = vm_file_open(src, MODE_READ, 1);
         if (fi < 0) continue;
@@ -530,15 +539,16 @@ static void install_to_menu(void) {
         vm_file_close(fi); vm_file_close(fo);
         if (tot > 1000) ok |= (1 << k);
     }
-    sprintf(m, "\n[copies made: %d of %d. Open Weather]", (int)(ok ? ((ok & 1) + ((ok >> 1) & 1) + ((ok >> 2) & 1) + ((ok >> 3) & 1) + ((ok >> 4) & 1) + ((ok >> 5) & 1) + ((ok >> 6) & 1)) : 0), INST_N);
+    sprintf(m, "\n[copies made: %d of %d. Open the %s icon]", (int)(ok ? ((ok & 1) + ((ok >> 1) & 1) + ((ok >> 2) & 1) + ((ok >> 3) & 1) + ((ok >> 4) & 1) + ((ok >> 5) & 1) + ((ok >> 6) & 1)) : 0), INST_N, TARGET_SHORT[g_target]);
     hist_add(m);
 }
 
 static void remove_from_menu(void) {
-    short dst[96]; char m[48]; VMINT k, c = 0;
+    short dst[96]; char m[48]; VMINT k, t, c = 0;
     g_menu = 0;
-    for (k = 0; k < INST_N; k++)
-        if (inst_path(dst, k, 0) && vm_file_delete(dst) == 0) c++;
+    for (t = 0; t < TARGET_N; t++)
+        for (k = 0; k < INST_N; k++)
+            if (inst_path(dst, k, 0, t) && vm_file_delete(dst) == 0) c++;
     sprintf(m, "\n[removed %d copies]", (int)c); hist_add(m);
 }
 
@@ -547,9 +557,10 @@ static void menu_select(void) {
     case 0: g_menu = 0; voice_toggle(); break;
     case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
-    case 3: install_to_menu(); break;
-    case 4: remove_from_menu(); break;
-    case 5: quit_app(); break;
+    case 3: g_target = (g_target + 1) % TARGET_N; break;
+    case 4: install_to_menu(); break;
+    case 5: remove_from_menu(); break;
+    case 6: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -571,13 +582,14 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Add to menu", "Remove from menu", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", 0, "Add to menu", "Remove from menu", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
     for (i = 0; i < MENU_N; i++, y += lh + 4) {
         char line[40];
         if (i == 1) sprintf(line, "Theme: %s", t->name);
+        else if (i == 3) sprintf(line, "Replace: %s", TARGET_SHORT[g_target]);
         else sprintf(line, "%s", labels[i]);
         if (i == g_menu_sel) {
             setc(t->acc);
