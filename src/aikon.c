@@ -493,7 +493,7 @@ static void quit_app(void) {
 static const char* TARGET_PKG[TARGET_N]   = {"mre.vxp.gameloft.asphalt6", "mre.vxp.gameloft.diamondtwister2", "mre.vxp.gameloft.store", "mre.vxp.operasoftware.operamini", "mre.vxp.hmd.msnweather"};
 static const char* TARGET_SHORT[TARGET_N] = {"Asphalt 6", "Diamond Twist", "Store", "Opera Mini", "Weather"};
 static VMINT g_target = 0;
-static const char* INST_DIR[INST_N]  = {"\MRE\save", "\MRE\save", "\MRE\save"};
+static const char* INST_DIR[INST_N]  = {"\\MRE\\save", "\\MRE\\save", "\\MRE\\save"};
 /* kind: 0 = package name, 1 = package name + ".vxp", 2 = AIKON.vxp */
 static const char INST_KIND[INST_N]  = {0, 1, 2};
 
