@@ -13,7 +13,7 @@
 #include "vmpromng.h"
 #include "vm4res.h"
 
-#define MAX_E 90
+#define MAX_E 140
 
 VMINT layer_hdl[1];
 
@@ -22,6 +22,7 @@ static entry_t g_e[MAX_E];
 static VMINT g_n = 0, g_sel = 0, g_top = 0;
 static char g_head[48] = "scanning...";
 static char g_tried[MAX_E];
+static char g_app[MAX_E];
 static VMINT g_total = 0;
 static vm_fileinfo_ext g_fi;
 
@@ -66,15 +67,20 @@ static void scan_root(const char* root) {
     if (h < 0) return;
     do {
         VMINT nl = wl(g_fi.filefullname), k, isdir = (g_fi.attributes & VM_FS_ATTR_DIR) ? 1 : 0;
+        short nm[40];
+        if (nl == 0) {
+            VMINT q = 0;
+            for (k = 0; k < 8 && g_fi.filename[k] && g_fi.filename[k] != ' '; k++) nm[q++] = (unsigned char)g_fi.filename[k];
+            if (g_fi.extension[0] && g_fi.extension[0] != ' ') {
+                nm[q++] = '.';
+                for (k = 0; k < 3 && g_fi.extension[k] && g_fi.extension[k] != ' '; k++) nm[q++] = (unsigned char)g_fi.extension[k];
+            }
+            nm[q] = 0;
+            for (k = 0; k <= q; k++) g_fi.filefullname[k] = nm[k];
+            nl = q;
+        }
         if (g_n >= MAX_E) break;
         g_total++;
-        if (isdir) continue;
-        if (nl < 5) continue;
-        {
-            short a = g_fi.filefullname[nl - 3] | 32, b = g_fi.filefullname[nl - 2] | 32, c = g_fi.filefullname[nl - 1] | 32;
-            VMINT ok = (a == 'r' && b == 'o' && c == 'm') || (a == 'v' && b == 'x' && c == 'p');
-            if (g_fi.filefullname[nl - 4] != '.' || !ok) continue;
-        }
         if (bl + nl >= 47) continue;
         for (k = 0; k < bl; k++) g_e[g_n].path[k] = base[k];
         for (k = 0; k < nl; k++) g_e[g_n].path[bl + k] = g_fi.filefullname[k];
@@ -86,6 +92,11 @@ static void scan_root(const char* root) {
             for (k = 0; k < nl && p < 28; k++) g_e[g_n].label[p++] = (char)(g_fi.filefullname[k] < 128 ? g_fi.filefullname[k] : '?');
             if (isdir && p < 28) g_e[g_n].label[p++] = ']';
             g_e[g_n].label[p] = 0;
+        }
+        g_app[g_n] = 0;
+        if (!isdir && nl >= 5) {
+            short a = g_fi.filefullname[nl - 3] | 32, b2 = g_fi.filefullname[nl - 2] | 32, c = g_fi.filefullname[nl - 1] | 32;
+            if (g_fi.filefullname[nl - 4] == '.' && ((a == 'r' && b2 == 'o' && c == 'm') || (a == 'v' && b2 == 'x' && c == 'p'))) g_app[g_n] = 1;
         }
         g_n++;
     } while (vm_find_next_ext(h, &g_fi) == 0);
@@ -125,13 +136,13 @@ static void scan_all(void) {
     g_n = 0; g_total = 0;
     for (i = 0; i < 8; i++) scan_root(roots[i]);
     load_tried();
-    sprintf(g_head, "apps %d of %d files", (int)g_n, (int)g_total);
+    sprintf(g_head, "%d files (read-only list)", (int)g_n);
 }
 
 static void launch_cb(VMINT tid) { vm_delete_timer_ex(tid); vm_exit_app(); }
 
 static void launch(void) {
-    if (g_n == 0) return;
+    if (g_n == 0 || !g_app[g_sel]) return;
     g_tried[g_sel] = 1;
     save_tried();
     vm_pmng_set_bg();
@@ -158,7 +169,7 @@ static void draw(void) {
         sprintf(line, "%s%s%s", i == g_sel ? ">" : " ", g_tried[i] ? "*" : " ", g_e[i].label);
         put(y, line);
     }
-    put(h - lh, "* = tried. OK=launch");
+    put(h - lh, "Names only. Up/Down");
     vm_graphic_flush_layer(layer_hdl, 1);
 }
 
