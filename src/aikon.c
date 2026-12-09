@@ -291,8 +291,8 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 5
-static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0;
+#define MENU_N 6
+static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0, g_hist_view = 0;
 
 static void setc(unsigned short c) {
     vm_graphic_color col;
@@ -538,7 +538,8 @@ static void menu_select(void) {
     case 0: g_menu = 0; voice_toggle(); break;
     case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
-    case 3: quit_app(); break;
+    case 3: g_menu = 0; g_hist_view = 1; g_scroll = 0; break;
+    case 4: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -560,7 +561,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "History", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
@@ -612,13 +613,19 @@ static void draw(void) {
             if (pos >= g_hist_len) break;
         } else { pos++; col++; }
     }
-    rows = 0; while ((rows + 1) * lh <= h - lh * 3 - 4) rows++;
+    rows = 0; while ((rows + 1) * lh <= h - lh * (g_hist_view ? 1 : 3) - 4) rows++;
     if (g_scroll > total - rows) g_scroll = total - rows;
     if (g_scroll < 0) g_scroll = 0;
     last = total - g_scroll;
     first = last - rows; if (first < 0) first = 0;
     y = 2;
     for (i = first; i < last; i++, y += lh) put(y, g_hist + starts[i], lens[i]);
+
+    if (g_hist_view) {
+        put(h - lh, "Up/Down       Back=close", 25);
+        vm_graphic_flush_layer(layer_hdl, 1);
+        return;
+    }
 
     /* input box */
     y = h - lh * 3;
@@ -687,6 +694,15 @@ void handle_sysevt(VMINT message, VMINT param) {
 
 void handle_keyevt(VMINT event, VMINT keycode) {
     if (event != VM_KEY_EVENT_DOWN && event != VM_KEY_EVENT_REPEAT) return;
+    if (g_hist_view) {
+        if (keycode == VM_KEY_UP) g_scroll++;
+        else if (keycode == VM_KEY_DOWN) { if (g_scroll > 0) g_scroll--; }
+        else if (keycode == VM_KEY_BACK || keycode == VM_KEY_OK || keycode == VM_KEY_LEFT_SOFTKEY || keycode == VM_KEY_RIGHT_SOFTKEY) {
+            g_hist_view = 0; g_scroll = 0;
+        }
+        draw();
+        return;
+    }
     if (g_menu) {
         if (keycode == VM_KEY_UP) { g_menu_sel = (g_menu_sel + MENU_N - 1) % MENU_N; }
         else if (keycode == VM_KEY_DOWN) { g_menu_sel = (g_menu_sel + 1) % MENU_N; }
