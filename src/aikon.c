@@ -387,11 +387,12 @@ static void cancel_all(const char* why) {
     if (why && *why) hist_add(why);
 }
 
-/* if nothing arrives for 90 s the job is dropped, so the app can never stay stuck */
+/* if nothing arrives for 180 s the job is dropped, so the app can never stay stuck
+ * (the self-hosted brain on free CPU hosting can take over a minute to answer) */
 static void watchdog_cb(VMINT tid) {
     vm_delete_timer(tid); g_wd_timer = -1;
     if (g_busy) {
-        if (vm_get_tick_count() - g_last_prog > 90000) {
+        if (vm_get_tick_count() - g_last_prog > 180000) {
             cancel_all("\n[timed out - cancelled]");
             save_state();
         } else watchdog_start();
