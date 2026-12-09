@@ -627,29 +627,52 @@ static void draw(void) {
         return;
     }
 
-    /* input box */
+    /* input box: the typed text wraps across both reserved lines instead of
+       scrolling sideways off-screen, so a long message stays readable while typing */
     y = h - lh * 3;
     setc(t->acc);
     vm_graphic_fill_rect_ex(layer_hdl[0], 0, y - 2, w, 1);
     setc(t->fg);
-    {
-        VMINT from = g_in_len > cpl - 2 ? g_in_len - (cpl - 2) : 0;
-        char line[96]; VMINT k = 0;
-        line[k++] = '>'; line[k++] = ' ';
-        for (i = from; i < g_in_len && k < 94; i++) line[k++] = g_in[i];
-        line[k++] = '_';
-        put(y, line, k);
-    }
-    {
-        char st[40]; VMINT sl = 0;
-        if (g_busy) {
-            if (g_voice_mode && g_vsent < g_vsize) sprintf(st, "sending %d/%d KB", (int)(g_vsent >> 10), (int)(g_vsize >> 10));
-            else if (g_voice_mode) sprintf(st, "transcribing...");
-            else sprintf(st, "waiting for reply...");
-        } else if (g_await_video) sprintf(st, "* = send video");
-        else sprintf(st, g_upper ? "[ABC] #=voice" : "[abc] #=voice");
-        while (st[sl]) sl++;
-        put(h - lh * 2, st, sl);
+    if (!g_busy && !g_await_video && g_in_len > 0) {
+        VMINT wcpl = cpl - 2;         /* room after "> " on the first wrapped line */
+        VMINT iseg[12], ilen[12], n = 0, p2 = 0, col2 = 0;
+        if (wcpl < 4) wcpl = 4;
+        iseg[n] = 0;
+        while (p2 < g_in_len && n < 11) {
+            if (col2 >= wcpl) { ilen[n] = p2 - iseg[n]; n++; iseg[n] = p2; col2 = 0; }
+            p2++; col2++;
+        }
+        ilen[n] = p2 - iseg[n]; n++;
+        {
+            char line[96]; VMINT k = 0, row = n > 2 ? n - 2 : 0;
+            if (row == 0) { line[k++] = '>'; line[k++] = ' '; }
+            for (i = iseg[row]; i < iseg[row] + ilen[row] && k < 94; i++) line[k++] = g_in[i];
+            if (row == n - 1) line[k++] = '_';
+            put(y, line, k);
+        }
+        if (n > 1) {
+            char line[96]; VMINT k = 0, row = n - 1;
+            for (i = iseg[row]; i < iseg[row] + ilen[row] && k < 94; i++) line[k++] = g_in[i];
+            line[k++] = '_';
+            put(h - lh * 2, line, k);
+        }
+    } else {
+        {
+            char line[8]; VMINT k = 0;
+            line[k++] = '>'; line[k++] = ' '; line[k++] = '_';
+            put(y, line, k);
+        }
+        {
+            char st[40]; VMINT sl = 0;
+            if (g_busy) {
+                if (g_voice_mode && g_vsent < g_vsize) sprintf(st, "sending %d/%d KB", (int)(g_vsent >> 10), (int)(g_vsize >> 10));
+                else if (g_voice_mode) sprintf(st, "transcribing...");
+                else sprintf(st, "waiting for reply...");
+            } else if (g_await_video) sprintf(st, "* = send video");
+            else sprintf(st, g_upper ? "[ABC] #=voice" : "[abc] #=voice");
+            while (st[sl]) sl++;
+            put(h - lh * 2, st, sl);
+        }
     }
     put(h - lh, g_busy ? "Menu          Cancel" : "Menu            Del", 20);
     vm_graphic_flush_layer(layer_hdl, 1);
