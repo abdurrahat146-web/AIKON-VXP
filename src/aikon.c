@@ -291,7 +291,7 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 8
+#define MENU_N 5
 static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0;
 
 static void setc(unsigned short c) {
@@ -533,103 +533,12 @@ static void quit_app(void) {
 
 /* ---- install: copy this app under the Weather menu app's package name, in several
    candidate folders at once (we don't know which one the firmware honours) ---- */
-#define INST_N 3
-#define TARGET_N 5
-static const char* TARGET_PKG[TARGET_N]   = {"mre.vxp.gameloft.asphalt6", "mre.vxp.gameloft.diamondtwister2", "mre.vxp.gameloft.store", "mre.vxp.operasoftware.operamini", "mre.vxp.hmd.msnweather"};
-static const char* TARGET_SHORT[TARGET_N] = {"Asphalt 6", "Diamond Twist", "Store", "Opera Mini", "Weather"};
-static VMINT g_target = 0;
-static const char* INST_DIR[INST_N]  = {"\\MRE\\save", "\\MRE\\save", "\\MRE\\save"};
-/* kind: 0 = package name, 1 = package name + ".vxp", 2 = AIKON.vxp */
-static const char INST_KIND[INST_N]  = {0, 1, 2};
-
-static VMINT inst_path(short* wp, VMINT k, VMINT dirOnly, VMINT tg) {
-    char p[96]; VMINT d = vm_get_system_driver(), i = 0, j;
-    if (d < 0) return 0;
-    p[i++] = (char)d; p[i++] = ':';
-    for (j = 0; INST_DIR[k][j]; j++) p[i++] = INST_DIR[k][j];
-    if (!dirOnly) {
-        if (p[i - 1] != '\\') p[i++] = '\\';
-        if (INST_KIND[k] == 2) { const char* a = "AIKON.vxp"; for (j = 0; a[j]; j++) p[i++] = a[j]; }
-        else {
-            for (j = 0; TARGET_PKG[tg][j]; j++) p[i++] = TARGET_PKG[tg][j];
-            if (INST_KIND[k] == 1) { const char* a = ".vxp"; for (j = 0; a[j]; j++) p[i++] = a[j]; }
-        }
-    }
-    p[i] = 0;
-    return vm_ascii_to_ucs2(wp, 192, p) == 0;
-}
-
-static void u2a(char* dst, int n, const unsigned short* w) {
-    int i = 0;
-    while (w[i] && i < n - 1) { dst[i] = (char)(w[i] < 128 ? w[i] : '?'); i++; }
-    dst[i] = 0;
-}
-
-/* show my own path, whether I'm registered, and how the phone registered its other apps */
-static void appmgr_status(void) {
-    short src[MAX_APP_NAME_LEN]; vm_install_id id; VMUINT num = 0, i; char m[120], t[64]; VMINT r;
-    static vm_install_id ids[10];
-    static vm_install_info inf;
-    g_menu = 0;
-    src[0] = 0;
-    if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[status: cannot find myself]"); return; }
-    u2a(t, sizeof(t), (const unsigned short*)src);
-    sprintf(m, "\n[me: %s]", t); hist_add(m);
-    id[0] = 0;
-    r = vm_appmgr_is_installed(src, id);
-    vm_appmgr_get_installed_list(VM_APPMGR_MRE_ALL_FLAG, 0, &num);
-    sprintf(m, "\n[installed: %s. registered apps: %d]", r ? "YES" : "no", (int)num);
-    hist_add(m);
-    if (num > 10) num = 10;
-    if (num > 0 && vm_appmgr_get_installed_list(VM_APPMGR_MRE_ALL_FLAG, ids, &num) == 0) {
-        if (num > 10) num = 10;
-        for (i = 0; i < num; i++) {
-            if (vm_appmgr_get_install_info(ids[i], &inf) != 0) continue;
-            u2a(t, sizeof(t), (const unsigned short*)inf.app_path);
-            sprintf(m, "\n#%d type %d pos %d %s", (int)i, (int)inf.install_type, (int)inf.store_pos, t);
-            hist_add(m);
-        }
-    }
-}
-
-/* the phone's own app manager: official install, undone by Remove */
-static void install_to_menu(void) {
-    short src[MAX_APP_NAME_LEN]; vm_install_id id; char m[80]; VMINT r;
-    g_menu = 0;
-    src[0] = 0;
-    if (vm_get_exec_filename(src) != 0 || !src[0]) { hist_add("\n[install: cannot find myself]"); return; }
-    id[0] = 0;
-    r = vm_appmgr_install(src, 0, id);
-    sprintf(m, "\n[install result: %d %s]", (int)r, r == 0 ? "(OK - look in the app list)" : "(failed)");
-    hist_add(m);
-}
-
-static void remove_from_menu(void) {
-    {
-        short src[MAX_APP_NAME_LEN]; vm_install_id id;
-        src[0] = 0; id[0] = 0;
-        if (vm_get_exec_filename(src) == 0 && src[0] && vm_appmgr_is_installed(src, id)) {
-            VMINT r = vm_appmgr_uninstall(id);
-            hist_add(r == 0 ? "\n[uninstalled]" : "\n[uninstall failed]");
-        }
-    }
-    short dst[96]; char m[48]; VMINT k, t, c = 0;
-    g_menu = 0;
-    for (t = 0; t < TARGET_N; t++)
-        for (k = 0; k < INST_N; k++)
-            if (inst_path(dst, k, 0, t) && vm_file_delete(dst) == 0) c++;
-    sprintf(m, "\n[removed %d copies]", (int)c); hist_add(m);
-}
-
 static void menu_select(void) {
     switch (g_menu_sel) {
     case 0: g_menu = 0; voice_toggle(); break;
     case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
-    case 3: appmgr_status(); break;
-    case 4: install_to_menu(); break;
-    case 5: remove_from_menu(); break;
-    case 6: quit_app(); break;
+    case 3: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -651,7 +560,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Check install", "Install app", "Uninstall app", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
