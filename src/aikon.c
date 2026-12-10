@@ -292,7 +292,7 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 8
+#define MENU_N 9
 static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0, g_hist_view = 0;
 
 static void setc(unsigned short c) {
@@ -539,14 +539,17 @@ static void open_url(const char* url) {
     if (vm_start_native_browser(wu) < 0) hist_add("\n[browser refused to open]");
 }
 
-static void open_files_list(void) {
+static void open_server_page(const char* path) {
     char url[160]; VMINT i = 0; const char* a;
     a = "http://" SERVER_HOST ":"; while (*a) url[i++] = *a++;
     { char p[8]; sprintf(p, "%d", (int)SERVER_PORT); a = p; while (*a) url[i++] = *a++; }
-    a = "/files?key=" EXPORT_KEY; while (*a) url[i++] = *a++;
+    a = path; while (*a) url[i++] = *a++;
     url[i] = 0;
     open_url(url);
 }
+
+static void open_files_list(void) { open_server_page("/files?key=" EXPORT_KEY); }
+static void open_export(void) { open_server_page("/export?key=" EXPORT_KEY); }
 
 /* scan the chat history for the last http:// or https:// link and open it */
 static void open_last_link(void) {
@@ -573,8 +576,9 @@ static void menu_select(void) {
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
     case 3: g_menu = 0; g_hist_view = 1; g_scroll = 0; break;
     case 4: g_menu = 0; open_files_list(); break;
-    case 5: g_menu = 0; open_last_link(); break;
-    case 6: quit_app(); break;
+    case 5: g_menu = 0; open_export(); break;
+    case 6: g_menu = 0; open_last_link(); break;
+    case 7: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -596,7 +600,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "History", "File history", "Open last link", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "History", "File history", "Export chat", "Open last link", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
