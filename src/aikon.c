@@ -632,7 +632,13 @@ static void draw(void) {
     w = vm_graphic_get_screen_width();
     h = vm_graphic_get_screen_height();
     lh = vm_graphic_get_character_height() + 1;
-    cpl = 0; while ((cpl + 1) * 9 <= w) cpl++; if (cpl < 10) cpl = 10; if (cpl > 80) cpl = 80;
+    {
+        /* real glyph width from the font itself, not a guessed pixel size -
+           on this phone's font 'A' measured 20 chars exactly filling the width */
+        VMINT cw = vm_graphic_get_character_width((VMWCHAR)'A');
+        if (cw <= 0) cw = w / 20; if (cw <= 0) cw = 9;
+        cpl = 0; while ((cpl + 1) * cw <= w) cpl++; if (cpl < 10) cpl = 10; if (cpl > 80) cpl = 80;
+    }
     setc(t->bg);
     vm_graphic_fill_rect_ex(layer_hdl[0], 0, 0, w, h);
     setc(t->fg);
