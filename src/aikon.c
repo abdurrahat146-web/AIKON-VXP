@@ -17,6 +17,7 @@
 
 #define SERVER_HOST  "example.com"
 #define SERVER_PORT  80
+#define EXPORT_KEY   "your-export-key-here"
 #define SERVER_APN   VM_TCP_APN_CMNET
 
 #define HIST_SIZE    4096
@@ -291,7 +292,7 @@ static const theme_t THEMES[4] = {
     {0x0000, 0x07E0, 0xFFE0, "Terminal"},
     {0x0010, 0xFFFF, 0x07FF, "Ocean"}
 };
-#define MENU_N 6
+#define MENU_N 8
 static VMINT g_theme = 0, g_menu = 0, g_menu_sel = 0, g_hist_view = 0;
 
 static void setc(unsigned short c) {
@@ -531,15 +532,49 @@ static void quit_app(void) {
     vm_exit_app();
 }
 
-/* ---- install: copy this app under the Weather menu app's package name, in several
-   candidate folders at once (we don't know which one the firmware honours) ---- */
+/* open a plain ASCII url (already built) in the phone's own browser (Opera Mini) */
+static void open_url(const char* url) {
+    short wu[160];
+    if (vm_ascii_to_ucs2(wu, (VMINT)sizeof(wu), url) != 0) { hist_add("\n[bad url]"); return; }
+    if (vm_start_native_browser(wu) < 0) hist_add("\n[browser refused to open]");
+}
+
+static void open_files_list(void) {
+    char url[160]; VMINT i = 0; const char* a;
+    a = "http://" SERVER_HOST ":"; while (*a) url[i++] = *a++;
+    { char p[8]; sprintf(p, "%d", (int)SERVER_PORT); a = p; while (*a) url[i++] = *a++; }
+    a = "/files?key=" EXPORT_KEY; while (*a) url[i++] = *a++;
+    url[i] = 0;
+    open_url(url);
+}
+
+/* scan the chat history for the last http:// or https:// link and open it */
+static void open_last_link(void) {
+    VMINT i, start = -1, end;
+    for (i = g_hist_len - 7; i >= 0; i--) {
+        if (g_hist[i] == 'h' && g_hist[i + 1] == 't' && g_hist[i + 2] == 't' && g_hist[i + 3] == 'p') { start = i; break; }
+    }
+    if (start < 0) { hist_add("\n[no link in this chat yet]"); return; }
+    end = start;
+    while (end < g_hist_len && g_hist[end] != ']' && g_hist[end] != ' ' && g_hist[end] != '\n' && end - start < 150) end++;
+    {
+        char url[160]; VMINT n = end - start, k;
+        if (n > 150) n = 150;
+        for (k = 0; k < n; k++) url[k] = g_hist[start + k];
+        url[n] = 0;
+        open_url(url);
+    }
+}
+
 static void menu_select(void) {
     switch (g_menu_sel) {
     case 0: g_menu = 0; voice_toggle(); break;
     case 1: g_theme = (g_theme + 1) & 3; save_state(); break;
     case 2: cancel_all(0); g_hist_len = 0; g_hist[0] = 0; g_scroll = 0; g_reply_start = 0; hist_add("Chat cleared."); g_menu = 0; save_state(); break;
     case 3: g_menu = 0; g_hist_view = 1; g_scroll = 0; break;
-    case 4: quit_app(); break;
+    case 4: g_menu = 0; open_files_list(); break;
+    case 5: g_menu = 0; open_last_link(); break;
+    case 6: quit_app(); break;
     default: g_menu = 0; break;
     }
 }
@@ -561,7 +596,7 @@ static void put(VMINT y, const char* s, VMINT len) {
 static VMINT slen(const char* s) { VMINT n = 0; while (s[n]) n++; return n; }
 
 static void draw_menu(VMINT w, VMINT h, VMINT lh) {
-    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "History", "Exit", "Close menu"};
+    static const char* labels[MENU_N] = {"Voice note", 0, "Clear chat", "History", "File history", "Open last link", "Exit", "Close menu"};
     VMINT i, y = 2 + lh * 2;
     const theme_t* t = &THEMES[g_theme];
     put(2, "AIKON menu", 10);
